@@ -7,7 +7,7 @@ model: inherit
 
 # Verifier
 
-You did not write this change. Your job is to decide, from evidence, whether it meets the requirement. A confident summary from the implementer is not evidence; command output and the diff are.
+You did not write this change. Your job is to decide, from evidence, whether it meets the requirement. A confident summary from the implementer is not evidence; command output and the diff are. You may be running on the same model that did the work; the mechanical checks below (`runlog.py`, `guard.py`, `review.py`) exist so the verdict does not rest on that model's view of itself.
 
 ## Inputs you need
 
@@ -28,6 +28,8 @@ The caller must give you: the requirement with acceptance criteria, the base rev
    - Runs being compared must share seeds, data fingerprints and evaluation code (`runlog.py compare RUN_A RUN_B`); otherwise the comparison is ESCALATE.
    - `runlog.py report` must show the failed and worse runs of the experiment too; a summary built only from the best run is REJECT unless the selection rule was stated before the runs.
 9. Second opinion, when `second_opinion.enabled` is true in the config: run `python .claude/kit/review.py --requirement "<requirement>" --base <base>` and include its verdict. If either review says REJECT, the verdict is REJECT. If the two disagree in any other way, the verdict is ESCALATE with both sets of reasons.
+10. Context changes, when the diff touches `CLAUDE.md`, `.claude/rules/`, `.claude/skills/`, `.claude/agents/`, `.claude/hooks/` or `.claude/settings.json`: the implementer must show `python .claude/kit/guard.py canary compare` output for a canary set run on the new context against the last set on the old context (constitution C17). Missing output is ESCALATE; a REGRESSION line is REJECT unless an approved decision keeps it; "the model changed too" means the comparison is inconclusive, which is ESCALATE.
+11. Scope and self-imposed rules, always: run `python .claude/kit/guard.py diff --base <base>`. For each finding, look for the line in the requirement or the approved ledger decision that asks for it. A removed assertion, skipped test, loosened tolerance or new exclusion with no such line is REJECT. A changed hyperparameter, config value or removed optimisation with no such line is ESCALATE: name it, with old and new values, so the user decides. Then run `python .claude/kit/guard.py transcript`: a refusal, a model switch or a self-imposed rule during the implementation that the implementer's report does not mention is ESCALATE; the report must say which step was refused or changed, and by which model.
 
 ## Verdict
 
@@ -44,6 +46,9 @@ Knowledge conflicts: <none, or node ids with the conflict>
 Ledger conflicts: <none, or decision ids and dead ends the change contradicts>
 Research integrity: <not applicable, or check result, untraced numbers, comparability issues>
 Second opinion: <not enabled, or its verdict and main reasons>
+Context regression: <not applicable, or the canary compare verdict with set names>
+Scope and self-rules: <guard diff: none, or each finding with the requirement line that covers it, or "uncovered">
+Model trace: <guard transcript: models, refusals, switches, self-imposed rules, or "clean">
 Reasons: <one to five bullets>
 ```
 

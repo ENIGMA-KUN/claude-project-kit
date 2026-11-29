@@ -114,13 +114,18 @@ Fix every validation error before moving on.
 ## Step 6: Record config, canaries and finish
 
 1. Update `.claude/kit/config.json`: `initialized: true`, `initialized_on`, `project.name`, `project.kind` (app, library, service, research, data-pipeline, infra, docs), `project.stage` (new, active, legacy), `project.languages`, and every `verify` command you confirmed. Leave unknown ones empty.
-2. Write `.claude/kit/canaries.md` with three to five probes: short prompts that exercise this project's most important conventions, each with the behaviour that counts as a pass. Format:
+2. Write `.claude/kit/canaries.md` with three to five probes: short prompts that exercise this project's most important conventions, each with the behaviour that counts as a pass and, wherever possible, a grader that a machine can check. Format:
 
    ```
    ### <probe name>
-   Prompt: <what to ask Claude>
+   Prompt: <what to ask Claude, as a developer would>
    Pass: <observable behaviour, for example "uses uv run, not pip">
+   Judge: <command that exits 0 when the result is right, run in a clean worktree after the agent>
+   Expect: <regex that must match the agent's final message>
+   Files: <glob that must exist afterwards>
    ```
+
+   `Judge`, `Expect` and `Files` are each optional, but a probe with none of them can only be judged by hand. Good graders: the project's own test for the convention (`pytest tests/test_imports.py`), a grep that fails on the wrong pattern (`sh -c "! grep -rn 'pip install' ."`), a file the task must create. These canaries are the regression gate for every later change to CLAUDE.md, rules, skills and hooks (`python .claude/kit/guard.py canary run`, then `compare`; constitution C17), so write them from the mistakes the user named in Step 2.
 
 3. If the project trains, evaluates or benchmarks models, or reports experimental results (kind `research` or `data-pipeline`, notebooks, `eval/` or `metrics` code), offer the research guard and, if the user agrees, follow the `setup` section of `.claude/skills/experiment/SKILL.md`: protected evaluation paths, a baseline fingerprint, the evaluation protocol as decisions.
 4. Mention, in one line, that a second opinion from a different model is available but off (`second_opinion` in config, `/second-opinion`). Do not enable it; it sends code to another provider.

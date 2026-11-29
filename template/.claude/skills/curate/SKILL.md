@@ -27,6 +27,8 @@ python .claude/kit/kg.py doctor
 
 plus every `knowledge/_inbox/*.md` with `status: proposed`.
 
+Also read Claude Code's own auto memory for this project, if it exists: `~/.claude/projects/<project folder, non-alphanumerics replaced by ->/memory/MEMORY.md` and its topic files. Those notes are per machine and unreviewed. A fact there that the whole team should have (a convention, a gotcha, a decision with its reason) becomes a proposal for a knowledge node with `source: auto memory, <date>` and `status: candidate`; nothing is copied without the user's yes (constitution C8).
+
 ## 2. Check what the agent produced
 
 Read each new or updated proposal. Reject on sight any that:
@@ -55,6 +57,17 @@ Also present, as one multi-select question, ejection candidates from the agent's
 - Skills, hooks, tests, lint config: make the change, then run the relevant verification command from `config.json` and show its result.
 - Mark each proposal `status: accepted`, `rejected` (with the reason in its Decision section) or `deferred` (with a date). Keep the files: rejected proposals are evidence for later rounds.
 - Proposals with `scope: kit` describe improvements to the kit template itself. Append them to `<kit_home>/FEEDBACK.md` if `kit_home` is set in config, otherwise to `.claude/kit/kit-feedback.md`.
+
+## 5b. The regression gate (constitution C17)
+
+A change that was applied to always-on context (CLAUDE.md, `.claude/rules/`, skills, agents, hooks, settings) must prove it did not make things worse before the round closes:
+
+1. If no canary set exists for the context as it was before this round, say so; from now on run `python .claude/kit/guard.py canary run --name before-<date>` at the start of each round, before applying anything.
+2. After applying the accepted changes, commit them (the runs use `HEAD`), then `python .claude/kit/guard.py canary run --name after-<date>` and `python .claude/kit/guard.py canary compare`.
+3. A REGRESSION (a canary that passed before and fails now) reverts the change that caused it, unless the user records a decision to keep it (`/decide`). A WORSE result that is still above the threshold is reported, not acted on. If the report says the model changed between the two sets, the comparison settles nothing about the context change; say so.
+4. Each accepted lesson gets a canary, so the suite grows from real failures (Anthropic's eval guidance: regression evals come from capability failures that were fixed). Draft it with the lesson's trigger as the prompt and the strongest grader available: the test or lint rule that now catches the mistake, a grep for the wrong pattern, or a file that must exist. Append it to `.claude/kit/canaries.md`.
+
+Canary runs cost tokens (each run is a headless session). Three runs per canary is the floor; a probe that sits at 100% for months can drop to one run.
 
 ## 6. Self-consistency
 

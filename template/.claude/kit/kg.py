@@ -35,7 +35,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-KIT_VERSION = "1.3.0"
+KIT_VERSION = "1.4.0"
 
 TYPE_DIRS = {
     "architecture": "architecture",

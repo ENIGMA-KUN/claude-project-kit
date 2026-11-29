@@ -29,6 +29,7 @@ MANAGED = [
     ".claude/kit/runlog.py",
     ".claude/kit/review.py",
     ".claude/kit/upkeep.py",
+    ".claude/kit/guard.py",
     ".claude/hooks/kit_hook.py",
     ".claude/rules/knowledge-authoring.md",
     ".claude/agents/verifier.md",

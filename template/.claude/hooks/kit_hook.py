@@ -11,7 +11,8 @@ Events:
   tool-failure   log the failure; warn when the same failure repeats (loop budget)
   pre-compact    log a context-pressure signal and rebuild the resume brief
   post-tool      store AskUserQuestion answers as approved decisions in the task ledger
-  stop           file Decision/Dead end/Next lines into the ledger; once per session, suggest /reflect
+  stop           file Decision/Dead end/Next lines into the ledger; file rules the agent set for itself as
+                 proposed decisions; report refusals and model switches read from the transcript; suggest /reflect once
   brief          rebuild the resume brief from the transcript (throttled, runs async on Stop)
   session-end    write a one-line session summary to the signal log and rebuild the brief
 
@@ -576,38 +577,148 @@ def on_post_tool(data: dict) -> None:
         log_event({"event": "decision", "session": short_session(data), "source": "ask", "ids": ids})
 
 
+def guard_self_rules(text: str, sid: str) -> list:
+    """A rule the agent set for itself is filed as a proposed decision and shown to the user once."""
+    import guard  # noqa: PLC0415
+
+    if not guard.guard_config()["self_rule_detection"] or not config().get("ledger", {}).get("enabled", True):
+        return []
+    rules = guard.self_rules(text)
+    if not rules:
+        return []
+    import ledger as lg  # noqa: PLC0415
+
+    led = lg.load(ROOT)
+    existing = {str(d.get("text", "")).lower() for d in led.get("decisions", [])}
+    new_ids, shown = [], ""
+    for s in rules:
+        entry = f"Self-imposed rule (not in the requirement): {s}"
+        if entry.lower() in existing:
+            continue
+        new_ids.append(lg.add_decision(led, entry, "", "proposed", "claude", sid))
+        shown = shown or s
+    if not new_ids:
+        return []
+    lg.save(ROOT, led)
+    log_event({"event": "self_rule", "category": "scope", "session": sid, "ids": new_ids, "text": shown})
+    return [f"Claude's last message describes a rule it set for itself: \"{shown[:140]}\". It is filed as proposed decision "
+            f"{new_ids[0]} and stays out of the requirement until you approve it (/decide review)."]
+
+
+def guard_transcript(data: dict, sid: str, state: dict) -> list:
+    """Refusals and model switches are read from the transcript, which no model can rewrite."""
+    import guard  # noqa: PLC0415
+
+    transcript = str(data.get("transcript_path") or "")
+    if not guard.guard_config()["report_refusals"] or not transcript or not Path(transcript).is_file():
+        return []
+    rep, new_offset = guard.scan_transcript(Path(transcript), int(state.get("guard_offset", 0)), detect_rules=False,
+                                            last_model=state.get("guard_model"))
+    state["guard_offset"] = new_offset
+    state["guard_model"] = rep.get("last_model")
+    notes = []
+    if rep["refusals"]:
+        r = rep["refusals"][-1]
+        log_event({"event": "refusal", "category": "scope", "session": sid, "count": len(rep["refusals"]), "model": r["model"], "text": r["after"]})
+        notes.append(f"{len(rep['refusals'])} refusal(s) from the model in this session (stop_reason refusal, {r['model']}). "
+                     "A refusal is not the work: the report must say which step was refused.")
+    if rep["switches"]:
+        s = rep["switches"][-1]
+        log_event({"event": "model_switch", "category": "scope", "session": sid, "from": s["from"], "to": s["to"]})
+        notes.append(f"The answering model changed mid-session: {s['from']} -> {s['to']}. Results from different models are not "
+                     "comparable; check `python .claude/kit/guard.py transcript` before trusting a number from this session.")
+    return notes
+
+
+def guard_stop_gate(sid: str, state: dict) -> dict | None:
+    """When guard.stop_gate is on, the fast verification command must pass before Claude may stop with changes on disk."""
+    gcfg = config().get("guard") or {}
+    cmd = str((config().get("verify") or {}).get("fast") or "").strip()
+    if not gcfg.get("stop_gate") or not cmd:
+        return None
+    if not git("status", "--porcelain").strip():
+        return None
+    limit = int(gcfg.get("stop_gate_max_attempts", 3))
+    attempts = int(state.get("gate_attempts", 0))
+    if attempts >= limit:
+        return None
+    try:
+        res = subprocess.run(cmd, shell=True, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=float(gcfg.get("stop_gate_timeout_s", 180)))
+        code, output = res.returncode, (res.stdout or "") + (res.stderr or "")
+    except subprocess.TimeoutExpired:
+        code, output = -1, f"timed out after {gcfg.get('stop_gate_timeout_s', 180)} s"
+    except OSError as exc:
+        code, output = -1, str(exc)
+    if code == 0:
+        state["gate_attempts"] = 0
+        return None
+    state["gate_attempts"] = attempts + 1
+    log_event({"event": "stop_gate", "category": "verify", "session": sid, "exit": code, "attempt": attempts + 1})
+    tail = redact(output)[-1500:].strip()
+    last = attempts + 1 >= limit
+    return {"decision": "block", "reason": (
+        f"[project-kit] verify.fast failed (exit {code}, attempt {attempts + 1} of {limit}): {cmd}\n{tail}\n"
+        "Fix the failure and run the command again before stopping. Do not weaken, skip or delete the check."
+        + (" This was the last attempt; if it cannot be fixed, stop and tell the user exactly what fails." if last else ""))}
+
+
 def on_stop(data: dict) -> None:
-    if data.get("stop_hook_active"):
-        return
     sid = short_session(data)
+    messages = []
+    gate = None
+    try:
+        state_for_gate = load_state(sid)
+        gate = guard_stop_gate(sid, state_for_gate)
+        save_state(sid, state_for_gate)
+    except Exception as exc:  # noqa: BLE001
+        note_error("stop-gate", exc)
+    if data.get("stop_hook_active") and not gate:
+        return
+    last = str(data.get("last_assistant_message") or "")
     if config().get("ledger", {}).get("enabled", True):
         try:
             import ledger as lg  # noqa: PLC0415
 
             led = lg.load(ROOT)
-            changes = lg.apply_markers(led, str(data.get("last_assistant_message") or ""), sid)
+            changes = lg.apply_markers(led, last, sid)
             if changes:
                 lg.save(ROOT, led)
                 log_event({"event": "decision", "session": sid, "source": "markers", "ids": [c[1] for c in changes if c[0] == "decision"]})
         except Exception as exc:  # noqa: BLE001
             note_error("stop-ledger", exc)
+    try:
+        messages += guard_self_rules(last, sid)
+    except Exception as exc:  # noqa: BLE001
+        note_error("stop-self-rules", exc)
     state = load_state(sid)
-    if state.get("nudged") or state.get("reflected"):
-        return
-    threshold = int(config().get("reflect_nudge_threshold", 3))
-    friction = state.get("failures", 0) + 2 * state.get("corrections", 0)
-    if friction >= threshold:
-        state["nudged"] = True
-        save_state(sid, state)
-        emit({"systemMessage": (
-            f"[project-kit] This session had {state.get('corrections', 0)} corrections and {state.get('failures', 0)} tool failures. "
-            "Before closing, /reflect turns them into lessons so the next session starts smarter."
-        )})
+    try:
+        messages += guard_transcript(data, sid, state)
+    except Exception as exc:  # noqa: BLE001
+        note_error("stop-transcript", exc)
+    if not state.get("nudged") and not state.get("reflected"):
+        threshold = int(config().get("reflect_nudge_threshold", 3))
+        friction = state.get("failures", 0) + 2 * state.get("corrections", 0)
+        if friction >= threshold:
+            state["nudged"] = True
+            messages.append(f"This session had {state.get('corrections', 0)} corrections and {state.get('failures', 0)} tool failures. "
+                            "Before closing, /reflect turns them into lessons so the next session starts smarter.")
+    save_state(sid, state)
+    out: dict = dict(gate) if gate else {}
+    if messages:
+        out["systemMessage"] = "[project-kit] " + "\n[project-kit] ".join(messages)
+    if out:
+        emit(out)
 
 
 def on_session_end(data: dict) -> None:
     sid = short_session(data)
     state = load_state(sid)
+    try:
+        guard_transcript(data, sid, state)
+        save_state(sid, state)
+    except Exception as exc:  # noqa: BLE001
+        note_error("end-transcript", exc)
     log_event({
         "event": "session_end", "session": sid, "reason": data.get("reason", ""),
         "failures": state.get("failures", 0), "corrections": state.get("corrections", 0),

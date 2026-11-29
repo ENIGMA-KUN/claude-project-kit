@@ -4,6 +4,23 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-29
+
+### Added
+
+- `guard.py`, the checks that do not trust the model. `guard.py diff` lists removed assertions, skipped tests, changed tolerances with their direction, hyperparameter and config changes with old and new values, removed caching or speed-ups, and new exclusions or protected-data rules in a change. `guard.py transcript` lists the models that answered, model switches, refusals and sentences in which the agent set a rule for itself.
+- The framing test, `guard.py ab`: the same task plain and framed, N runs each from a clean git worktree, judged by your own command with a time limit. Reports pass rate per arm with a score interval on the difference, timeouts, turns, minutes, cost, judge metrics and which models answered. Any agent that reads a prompt on stdin works, so the same harness compares models.
+- Stop hook: a sentence in Claude's last message that sets a rule for itself becomes a proposed decision in the task ledger and a one-line message to the user; refusals and model switches are read from the transcript and reported in the same turn, never twice.
+- The verifier runs `guard.py diff` and `guard.py transcript` before every verdict; uncovered weakened checks and exclusions are REJECT, uncovered config changes, refusals and model switches are ESCALATE.
+- `/experiment ab` and `/experiment scan` sections; `guard` settings in config.
+- Constitution invariants C15 (no self-imposed rules) and C16 (behaviour is measured).
+- A line in the template `CLAUDE.md` working loop: never add a filter, exclusion, default, skipped check or changed setting the task did not ask for; name every such change and every refused step in the final message.
+- The regression gate for self-improvement: canaries in `.claude/kit/canaries.md` now carry graders (`Judge:` command, `Expect:` regex, `Files:` glob). `guard.py canary run` executes them in clean worktrees with a fingerprint of all always-on context; `guard.py canary compare` scores a set against the last set on a different context and reports REGRESSION, WORSE, SAME or IMPROVED per probe, the context files that differ, and whether the model changed. `--bare` runs the no-context baseline.
+- `/curate` runs the gate after applying changes and writes a canary for every promoted lesson; `/audit` measures canaries with and without the context; `/kit-init` writes graders into the first canaries; the verifier escalates context changes that come without a comparison. Constitution C17 (promotion needs evals).
+- Optional stop gate (`guard.stop_gate`): `verify.fast` must pass before Claude can stop with changes on disk, up to three attempts, with an instruction not to weaken the check.
+- `/curate` reads Claude Code's auto memory for this project and proposes team-worthy facts as candidate nodes.
+- README: a map from Anthropic's published guidance (best practices, context engineering, evals, skills and plugin evals, memory) to the kit pieces that implement it, and FAQ entries on model regressions and on Fable and Mythos access.
+
 ## [1.3.0] - 2026-11-27
 
 ### Added

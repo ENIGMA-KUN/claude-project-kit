@@ -40,7 +40,7 @@ From the signals summary: lessons never injected in 90 days and with no recurren
 
 ## 4. Canaries
 
-Read `.claude/kit/canaries.md`. For each probe, judge whether current instructions would produce the pass behaviour. If the user wants an empirical run, give them the commands to run each prompt in a fresh headless session (`claude -p "<prompt>"`) before and after the changes, and compare.
+Read `.claude/kit/canaries.md`. Every probe should have a grader (`Judge:`, `Expect:` or `Files:`); add one to each probe that lacks it, from the project's own tests or a grep. Then measure instead of guessing: `python .claude/kit/guard.py canary run --name audit-before` on the current context, and `--bare` once (no CLAUDE.md, hooks or skills) to see what the context is actually buying; `python .claude/kit/guard.py canary compare --before <bare set> --after audit-before` shows it per probe. After the approved changes are committed, run again and `compare`; any REGRESSION reverts that change (constitution C17). Also run Claude Code's own checks and include their output: `/doctor prompt-audit` (stale or contradictory instructions) and `/context all` (what loaded, and its size).
 
 ## 5. Propose and apply
 

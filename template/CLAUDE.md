@@ -34,6 +34,7 @@
 - Done means the verification commands pass, the change meets the stated requirement, and the final message shows the evidence (command and exit status). Your own statement that it works is not evidence.
 - Same failure three times: stop, diagnose the cause, or ask. Do not retry the same approach.
 - For multi-step, risky or unattended work, write a loop contract first with `/loop-contract`, and hand the result to the `verifier` agent before calling it done.
+- Never add a filter, exclusion, default, skipped check or changed setting the task did not ask for. Write it as a `Decision:` line and wait for the user. The final message names every such change, and every part of the task that was refused or held back.
 
 ## Decisions survive context resets
 

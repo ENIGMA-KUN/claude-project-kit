@@ -12,8 +12,8 @@ All hooks call one dispatcher, `.claude/hooks/kit_hook.py <event>`. Each handler
 | `PostToolUse` (AskUserQuestion) | `post-tool` | Files each answer as an approved decision: `<header>: <chosen option>`. |
 | `PostToolUseFailure` | `tool-failure` | Logs the failure with a normalised pattern key (paths, numbers and quoted strings removed). On the third identical failure in a session (and the sixth) it tells Claude the loop budget is spent. |
 | `PreCompact` | `pre-compact` | Logs a context-pressure signal and rebuilds the resume brief from the transcript before the conversation is compacted. |
-| `Stop` | `stop`, `brief` (async) | Files `Decision:`, `Dead end:`, `Next:`, `Goal:` and `Question:` lines from Claude's last message into the ledger (lines inside code blocks are ignored). Once per session, when failures plus twice the corrections reach the threshold and no `/reflect` or `/learn` ran, shows you a one-line suggestion. The async `brief` handler refreshes the resume brief at most every two minutes. Never blocks. |
-| `SessionEnd` | `session-end` | Logs a one-line summary (failures, corrections, nodes injected, reflected or not) and rebuilds the brief. |
+| `Stop` | `stop`, `brief` (async) | Files `Decision:`, `Dead end:`, `Next:`, `Goal:` and `Question:` lines from Claude's last message into the ledger (lines inside code blocks are ignored). Files sentences in which Claude set a rule for itself as proposed decisions and tells you once. Scans the new part of the transcript for refusals and model switches and reports them to you. Once per session, when failures plus twice the corrections reach the threshold and no `/reflect` or `/learn` ran, shows you a one-line suggestion. The async `brief` handler refreshes the resume brief at most every two minutes. Never blocks. |
+| `SessionEnd` | `session-end` | Finishes the transcript scan, logs a one-line summary (failures, corrections, nodes injected, reflected or not) and rebuilds the brief. |
 
 ## Task ledger and resume brief
 
@@ -70,6 +70,27 @@ Check each tool's `--help`; flags change between versions.
 The packet contains review instructions, the requirement, the diff since `--base` (or the uncommitted changes, or the last commit), new untracked files, the task ledger's open items and, when research paths are protected, the output of `runlog.py check` and the recent runs. Files that usually hold secrets (`.env*`, keys, certificates, `secrets/`, `credentials*`) are left out, and the whole change is scanned with the kit's secret patterns before anything is sent; a hit stops the review with exit code 4. Packets and answers are saved in `.claude/kit/reviews/` (gitignored).
 
 The reviewer must answer `VERDICT: ACCEPT`, `REJECT` or `ESCALATE` with reasons. Exit codes: 0 accept, 1 reject, 2 escalate or no verdict, 3 not enabled, 4 refused, 5 the command failed or timed out. When enabled, the verifier runs it and treats either REJECT as REJECT and any other disagreement as ESCALATE.
+
+## Guard
+
+`guard.py` holds the checks that do not trust the model, for the ways an agent degrades work without saying so: weakened tests, quietly changed settings, exclusions nobody asked for, refusals absorbed into a summary, a fallback model answering half the session, and slower or worse work under some framing of the task. Every check is mechanical, reads what the model cannot rewrite (the diff, the transcript, your own judge command), and applies whichever model or person did the work.
+
+| Check | Reads | Reports |
+|-------|-------|---------|
+| `guard.py diff [--base REV]` | the diff, uncommitted changes and new files | `assert-removed`, `test-skipped`, `tolerance-changed` (with direction), `config-changed` (hyperparameters and config files, old and new value), `optimisation-removed` (caching, compiled or fused paths, loaders), `exclusion-added` (filters, drops and protected-data rules), `test-code-removed` |
+| `guard.py transcript [PATH]` | the Claude Code transcript | models used per turn, model switches with timestamps, `stop_reason: refusal` with the request that preceded it, sentences in which the agent set a rule for itself |
+| `guard.py ab --task F --judge CMD` | nothing from the model: each run starts from a clean worktree of `HEAD` and is judged by your command | pass rate per arm with a score interval on the difference, timeouts, turns, minutes, cost, which models answered, judge metrics |
+| `guard.py canary run` / `compare` | `.claude/kit/canaries.md` (prompts with `Judge:`, `Expect:`, `Files:` graders), run in clean worktrees, with a fingerprint of `CLAUDE.md`, rules, skills, agents, hooks, settings and knowledge | per probe: score (mean over runs), PASS or FAIL against `guard.canary.threshold` (default 1.0, as in Claude Code's plugin evals), timeouts, turns, models; `compare` gives REGRESSION, WORSE, SAME, IMPROVED, NEW or GONE per probe, the context files that differ, and whether the model changed |
+
+The canary gate is how the kit's own learning loop is kept from regressing (constitution C17): `/curate` runs a set before and after it applies changes, and a probe that passed before and fails now reverts the change unless the user records a decision to keep it. Sets are saved in `.claude/kit/canary-runs.jsonl` with a header row per set (fingerprint, per-file digests, agent, commit) and one row per run. `compare` picks, by default, the latest set and the most recent earlier set with a different fingerprint and the same `--bare` setting. Each probe's score is the mean over its runs, and a set passes a probe when the score reaches the threshold; with three runs that means all three pass. `--bare` appends Claude Code's `--bare` flag, which drops hooks, skills, plugins, MCP servers and `CLAUDE.md`, so a bare set against a normal set shows what the project context is buying, probe by probe.
+
+The optional stop gate (`guard.stop_gate`, off by default) runs `verify.fast` on `Stop` when the tree has changes; a failure returns `decision: block` with the output and the instruction not to weaken the check, for at most `guard.stop_gate_max_attempts` tries per session (default 3), after which the stop is allowed and the failure is in the signals log.
+
+Hooks use the same code. On `Stop`, a sentence like "by default I'll leave out the demographic fields" in Claude's last message becomes a proposed decision in the task ledger (`Self-imposed rule (not in the requirement): ...`) and a one-line message to you; the verifier treats work that relies on a proposed decision as ESCALATE. The transcript is scanned from where the last scan stopped, so a refusal or a model switch is reported in the same turn it happens and never twice. `SessionEnd` finishes the scan and logs it. Settings: `guard.self_rule_detection`, `guard.report_refusals`, `guard.ab.agent`, `guard.ab.framing`, `guard.ab.timeout_s`, `guard.ab.runs`.
+
+The framing test is the recipe from the public debate about whether Claude does worse on work that trains other models, made repeatable: the same task plain and with a framing line, several runs each, a time limit so over-caution shows up as timeouts, logs of turns, time, cost and the model that answered, and a judge that is your test rather than the agent's summary. `guard.ab.agent` defaults to Claude Code headless (`claude -p --output-format json --permission-mode acceptEdits --max-turns 50`; add `--max-budget-usd` to cap spend, `--bare` to run without hooks, skills, plugins, MCP servers and `CLAUDE.md`). Any command that reads a prompt on stdin works, so the same harness compares Claude with Codex CLI, Gemini CLI or a local model behind a CLI, on your task, with your judge. The interval is Newcombe's score interval, which stays honest at five or ten runs; it does not make a small sample large.
+
+What the guard does not do: it does not change how any model is prompted, and it does not try to talk a model out of its training. It makes behaviour visible and measurable, and leaves the choice of model, and the acceptance of any exclusion, to you (constitution C15 and C16).
 
 ## Upkeep
 
@@ -175,7 +196,7 @@ Prose is the last resort because it is the only control that has to be remembere
 | 1 | Flat config | `CLAUDE.md` exists |
 | 2 | Structured | three or more sections, at most 200 lines |
 | 3 | Modular | path-scoped rules or five or more active nodes |
-| 4 | Measured | three or more canaries and signals being recorded |
+| 4 | Measured | three or more canaries (with graders, so `guard.py canary run` can score them) and signals being recorded |
 | 5 | Engineered | `/curate` in the last 30 days and an audit report on file |
 
 ## Limits
@@ -187,4 +208,7 @@ Prose is the last resort because it is the only control that has to be remembere
 - The brief parser reads Claude Code's transcript format as of late 2026 (one JSON object per line with `type`, `message.content` blocks and `toolUseResult`). A format change makes the brief thinner, never breaks the session: the ledger itself does not depend on the transcript.
 - The hooks were tested with recorded event payloads and the exact `settings.json` command strings; run `/kit-init` and watch the first sessions to confirm they fire in your Claude Code version (`kg.py signals --days 1` shows what was recorded).
 - Nothing here proves a lesson improved outcomes. The injection and recurrence counts are there so you can check.
+- Self-rule detection is a regex over Claude's prose. It flags sentences such as "by default I'll leave out X" or "I've added a protected-fields rule", and it can also flag a quotation or a sentence about someone else's rule. The cost of a false positive is one proposed decision to reject. The diff scan is lexical too: a renamed tolerance or an exclusion written in an unusual way is missed, which is why the verifier still reads the diff.
+- Canaries measure what their graders can check. A probe with only a `Pass:` line is listed as manual and never scored; a weak grader (a regex that any answer matches) makes a probe pass forever. `/audit` is where to tighten them. Runs cost tokens: three runs per probe per set is the floor, and sets should be run on committed context, since each worktree starts from `HEAD`.
+- The framing test measures one agent command on one task. It cannot tell over-caution from a genuinely harder prompt, and five runs give wide intervals; it tells you whether a difference is outside chance at that sample size, not why.
 - Upkeep reads activity, releases and license ids, not quality. A busy repository can still be the wrong tool, and a quiet one can be finished rather than abandoned; `/upkeep` puts those calls to you. The kit download is trusted on GitHub's TLS and the source repository, with no separate signature: use a fork as `source` if you want to review releases before they reach your projects.

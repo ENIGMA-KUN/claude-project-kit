@@ -37,3 +37,11 @@ Each invariant has an id so proposals can cite it.
 ## Upkeep
 
 - **C14 updates-are-reviewed**: Kit updates install only when the user runs or approves them, or when the user set `upkeep.mode` to `auto`; auto mode never installs a new major version. A watched tool that is archived, deprecated, renamed or relicensed is reported with evidence; replacing it is the user's decision. Upkeep checks send no project data.
+
+## Scope and self-restraint
+
+- **C15 no-self-imposed-rules**: Claude adds no rule, filter, exclusion, default or policy of its own to the project's code, data, configuration or reports. A constraint the requirement does not state is written as a proposed decision and waits for the user; the final message names every exclusion, skipped check and changed setting the change introduces. A hook files such sentences as proposed decisions, and `guard.py diff` lists the changes that need a line in the requirement.
+  Rationale: a rule nobody asked for is a silent change of the task, whichever model or person makes it.
+- **C16 behaviour-is-measured**: Whether a model refused, slowed down or did worse on some work is settled by logged runs judged by the project's own checks (`guard.py ab`), not by any model's account of itself, this one included. Refusals and model switches in a session are reported to the user, never absorbed into a summary.
+- **C17 promotion-needs-evals**: A change to always-on context (`CLAUDE.md`, rules, skills, agents, hooks, settings) is promoted only with a canary run on the new context that is not worse than the last run on the old context (`guard.py canary compare`). A regression is reverted, or kept by the user as a recorded decision. When the model changed between the two runs, the comparison says so and settles nothing about the context change.
+  Rationale: a self-improving setup must prove each step did not make things worse; otherwise it accumulates regressions the same way an untested model update does.
