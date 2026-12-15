@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" width="900" height="470" role="img" aria-labelledby="t d">
+  <title id="t">The five layers of the kit</title>
+  <desc id="d">Memory (what the project knows), Loops (how it learns), Guards (checks that do not trust the model), Judged compute (more attempts only where something checks them), Upkeep (the kit and the tools it depends on stay current). A human approves anything that reaches always-on context.</desc>
+  <defs>
+    <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="0.9" fill="#e3d9c8"/></pattern>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a64b3c"/></marker>
+    <style>
+      .kicker{font:700 11px Helvetica,Arial,sans-serif;letter-spacing:2px;fill:#a8473a}
+      .title{font:700 30px "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:-0.6px;fill:#1f1f1f}
+      .h{font:700 15px "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:-0.2px;fill:#1f1f1f}
+      .sub{font:400 11px Helvetica,Arial,sans-serif;fill:#5b5149}
+      .node{fill:#f4e1d2;stroke:#a65544;stroke-width:1.3}
+      .key{fill:#a8473a;stroke:#7a3328;stroke-width:1.3}
+      .label{font:700 10px Helvetica,Arial,sans-serif;fill:#262626;letter-spacing:0.3px}
+      .keylabel{font:700 10px Helvetica,Arial,sans-serif;fill:#ffffff;letter-spacing:0.3px}
+      .note{font:400 12px Helvetica,Arial,sans-serif;fill:#5b5149}
+      .edge{stroke:#a64b3c;stroke-width:1.8;fill:none}
+      .panel{fill:#fbfaf6;stroke:#b98474;stroke-width:1.2}
+      .cell{fill:#f7f3ec;stroke:#e0d4c3;stroke-width:1}
+      .bar{fill:#efe4d6;stroke:#b98474;stroke-width:1.2}
+    </style>
+  </defs>
+  <rect width="900" height="470" rx="16" fill="#f3efe6"/>
+  <rect width="900" height="470" rx="16" fill="url(#dots)"/>
+  <text x="32" y="38" class="kicker">03 / THE FIVE LAYERS</text>
+  <text x="32" y="74" class="title">What the kit is made of</text>
+
+  <!-- Memory -->
+  <g transform="translate(32,100)">
+    <rect width="160" height="280" rx="12" class="cell"/>
+    <text x="14" y="28" class="h">Memory</text>
+    <text x="14" y="46" class="sub">what the project knows</text>
+    <rect x="14" y="64" width="132" height="30" rx="8" class="node"/><text x="80" y="79" dy="0.35em" text-anchor="middle" class="label">KNOWLEDGE GRAPH</text>
+    <rect x="14" y="104" width="132" height="30" rx="8" class="node"/><text x="80" y="119" dy="0.35em" text-anchor="middle" class="label">TASK LEDGER</text>
+    <rect x="14" y="144" width="132" height="30" rx="8" class="node"/><text x="80" y="159" dy="0.35em" text-anchor="middle" class="label">RESUME BRIEF</text>
+    <rect x="14" y="184" width="132" height="30" rx="8" class="node"/><text x="80" y="199" dy="0.35em" text-anchor="middle" class="label">RECALL PER PROMPT</text>
+    <text x="14" y="246" class="sub">knowledge/, .claude/kit/ledger</text>
+    <text x="14" y="262" class="sub">/learn /recall /decide /handoff</text>
+  </g>
+
+  <!-- Loops -->
+  <g transform="translate(206,100)">
+    <rect width="160" height="280" rx="12" class="cell"/>
+    <text x="14" y="28" class="h">Loops</text>
+    <text x="14" y="46" class="sub">how it learns, bounded</text>
+    <rect x="14" y="64" width="132" height="30" rx="8" class="node"/><text x="80" y="79" dy="0.35em" text-anchor="middle" class="label">INNER: TRY, CHECK</text>
+    <rect x="14" y="104" width="132" height="30" rx="8" class="node"/><text x="80" y="119" dy="0.35em" text-anchor="middle" class="label">SESSION: REFLECT</text>
+    <rect x="14" y="144" width="132" height="30" rx="8" class="node"/><text x="80" y="159" dy="0.35em" text-anchor="middle" class="label">META: CURATE</text>
+    <rect x="14" y="184" width="132" height="30" rx="8" class="key"/><text x="80" y="199" dy="0.35em" text-anchor="middle" class="keylabel">CANARY GATE</text>
+    <text x="14" y="246" class="sub">no context change without a</text>
+    <text x="14" y="262" class="sub">canary run that did not get worse</text>
+  </g>
+
+  <!-- Guards -->
+  <g transform="translate(380,100)">
+    <rect width="160" height="280" rx="12" class="cell"/>
+    <text x="14" y="28" class="h">Guards</text>
+    <text x="14" y="46" class="sub">checks that trust no model</text>
+    <rect x="14" y="64" width="132" height="30" rx="8" class="node"/><text x="80" y="79" dy="0.35em" text-anchor="middle" class="label">DIFF: WEAKENED CHECKS</text>
+    <rect x="14" y="104" width="132" height="30" rx="8" class="node"/><text x="80" y="119" dy="0.35em" text-anchor="middle" class="label">TRANSCRIPT: REFUSALS</text>
+    <rect x="14" y="144" width="132" height="30" rx="8" class="node"/><text x="80" y="159" dy="0.35em" text-anchor="middle" class="label">RESEARCH: FIXED EVAL</text>
+    <rect x="14" y="184" width="132" height="30" rx="8" class="node"/><text x="80" y="199" dy="0.35em" text-anchor="middle" class="label">SKILLS: SCANNED</text>
+    <text x="14" y="246" class="sub">stop gate, self-rules filed,</text>
+    <text x="14" y="262" class="sub">false success counted</text>
+  </g>
+
+  <!-- Judged compute -->
+  <g transform="translate(554,100)">
+    <rect width="160" height="280" rx="12" class="cell"/>
+    <text x="14" y="28" class="h">Judged compute</text>
+    <text x="14" y="46" class="sub">more tries, only if checked</text>
+    <rect x="14" y="64" width="132" height="30" rx="8" class="node"/><text x="80" y="79" dy="0.35em" text-anchor="middle" class="label">BEST OF N</text>
+    <rect x="14" y="104" width="132" height="30" rx="8" class="node"/><text x="80" y="119" dy="0.35em" text-anchor="middle" class="label">FRAMING TEST</text>
+    <rect x="14" y="144" width="132" height="30" rx="8" class="node"/><text x="80" y="159" dy="0.35em" text-anchor="middle" class="label">SECOND OPINION</text>
+    <rect x="14" y="184" width="132" height="30" rx="8" class="node"/><text x="80" y="199" dy="0.35em" text-anchor="middle" class="label">DESIGN LOOP</text>
+    <text x="14" y="246" class="sub">the judge is your test, or a</text>
+    <text x="14" y="262" class="sub">fresh-context agent for design</text>
+  </g>
+
+  <!-- Upkeep -->
+  <g transform="translate(728,100)">
+    <rect width="140" height="280" rx="12" class="cell"/>
+    <text x="14" y="28" class="h">Upkeep</text>
+    <text x="14" y="46" class="sub">it stays current</text>
+    <rect x="14" y="64" width="112" height="30" rx="8" class="node"/><text x="70" y="79" dy="0.35em" text-anchor="middle" class="label">KIT UPDATES</text>
+    <rect x="14" y="104" width="112" height="30" rx="8" class="node"/><text x="70" y="119" dy="0.35em" text-anchor="middle" class="label">TOOL WATCHLIST</text>
+    <rect x="14" y="144" width="112" height="30" rx="8" class="node"/><text x="70" y="159" dy="0.35em" text-anchor="middle" class="label">NEW MODEL?</text>
+    <rect x="14" y="184" width="112" height="30" rx="8" class="node"/><text x="70" y="199" dy="0.35em" text-anchor="middle" class="label">ALTERNATIVES</text>
+    <text x="14" y="246" class="sub">weekly, in the</text>
+    <text x="14" y="262" class="sub">background</text>
+  </g>
+
+  <!-- Human gate bar -->
+  <rect x="32" y="398" width="836" height="44" rx="10" class="bar"/>
+  <rect x="48" y="407" width="150" height="26" rx="8" class="key"/><text x="123" y="420" dy="0.35em" text-anchor="middle" class="keylabel">YOU APPROVE</text>
+  <text x="214" y="424" class="note">Nothing reaches CLAUDE.md, rules, skills, hooks or settings on its own (C1). Every layer reports; a person decides.</text>
+</svg>

@@ -30,6 +30,8 @@ Commands write `python`; use the interpreter from `.claude/kit/config.json` if i
 | A project-specific term or metric | `concept` | definition, where it appears |
 | A repeatable multi-step task | `procedure` | steps, verification |
 
+For a lesson, also set `kind`. `fact` is project knowledge no model could know from training ("we use uv", "the staging bucket is read-only"); it stays true across model versions. `steering` compensates for a weakness of the current model ("run the tests before claiming done", "do not refactor files you were not asked to touch"); it is re-checked when a new model shows up, because a stronger model may not need it and an instruction it does not need can hold it back. When unsure, pick `fact`.
+
 ## 3. Look for the strongest control
 
 Before writing prose, ask whether something mechanical can catch this every time: a test, a lint rule, a type, a pre-commit check, or a PreToolUse hook. If yes, propose that change to the user as well; the node then records why the control exists. Prose is for what cannot be enforced mechanically.
@@ -49,7 +51,7 @@ Show the draft to the user with AskUserQuestion: "Save as active", "Save as cand
 ## 6. Write and validate
 
 ```
-python .claude/kit/kg.py new <type> <slug> --title "..." --description "..." --rule "..." --source "..."
+python .claude/kit/kg.py new <type> <slug> --title "..." --description "..." --rule "..." --source "..." [--kind fact|steering]
 ```
 
 Fill in the body and remaining fields, then:

@@ -7,6 +7,17 @@ Thumbs.db
 .vscode/
 examples/sample-project/knowledge/_graph.json
 
+# local kit state written when the HUD or a command runs against this checkout's own template
+template/.claude/kit/state/
+template/.claude/kit/signals/
+template/.claude/kit/backup/
+template/.claude/kit/handoffs/
+template/.claude/kit/ledger/
+template/.claude/kit/briefs/
+template/.claude/kit/reviews/
+template/.claude/kit/bestof/
+template/.claude/kit/bestof.jsonl
+
 # local video production (build scripts, render cache, logs) stays off the repo
 /video/
 *.log

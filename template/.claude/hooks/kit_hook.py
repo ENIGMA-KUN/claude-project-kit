@@ -52,7 +52,29 @@ CORRECTION_ANY = re.compile(
     r"same (mistake|error) again|that'?s not what i (asked|wanted|meant)|you did it again)",
     re.I,
 )
-KIT_COMMANDS = re.compile(r"^\s*/(reflect|learn|curate|kit-init|audit|handoff|recall|loop-contract|decide|experiment|second-opinion|upkeep)\b")
+KIT_COMMANDS = re.compile(r"^\s*/(reflect|learn|curate|kit-init|audit|handoff|recall|loop-contract|decide|experiment|second-opinion|upkeep|best-of|design-loop|council)\b")
+FENCE_RE = re.compile(r"```.*?```", re.S)
+DONE_CLAIM_RE = re.compile(
+    r"(\ball (tests|checks) (pass|passing|green)\b|\btests? (now )?pass(es|ing)?\b|"
+    r"\b(is|are|it's|that's|work is|everything is|this is|change is) (now )?(done|complete|completed|finished|fixed|working|implemented|ready)\b|"
+    r"^\s*(done|complete|completed|fixed|implemented|finished)\b|\bsuccessfully (implemented|fixed|completed|added|migrated)\b)",
+    re.I | re.M,
+)
+NOT_A_CLAIM_RE = re.compile(r"(\?|\b(not|never|isn'?t|aren'?t|wasn'?t|hasn'?t|haven'?t|don'?t|doesn'?t|didn'?t|can'?t|cannot|still|yet|until|unless|"
+                            r"before|once|if|when|should|would|will|might|may|almost|nearly|except)\b)", re.I)
+EVIDENCE_RE = re.compile(r"(\bexit(ed|s)? (code |status )?\d|\breturncode\b|\b\d+ (passed|passing|tests? ok)\b|\bOK\b|\u2713|"
+                         r"`[^`\n]*\b(pytest|npm test|go test|cargo test|make test|tsc|ruff|mypy|jest|vitest|unittest)\b[^`\n]*`)")
+
+
+def claims_done(text: str) -> bool:
+    """A message that says the work is done, as a plain statement, without showing a command and its result."""
+    body = FENCE_RE.sub("", text or "")
+    if EVIDENCE_RE.search(text or ""):
+        return False
+    for sentence in re.split(r"(?<=[.!?\n])\s+", body):
+        if DONE_CLAIM_RE.search(sentence) and not NOT_A_CLAIM_RE.search(sentence):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------- small helpers
@@ -222,21 +244,34 @@ def on_session_start(data: dict) -> None:
 
     lines += ledger_context(source, cfg)
 
-    user_msg = ""
+    user_msgs = []
     try:
         import upkeep  # noqa: PLC0415
 
-        up_line, user_msg = upkeep.session_start()
+        up_line, up_msg = upkeep.session_start()
         if up_line:
             lines.append(up_line)
+        if up_msg:
+            user_msgs.append(up_msg)
     except Exception as exc:  # noqa: BLE001
         note_error("upkeep", exc)
+    try:
+        import guard  # noqa: PLC0415
+
+        sk_line, sk_msg = guard.skills_session_check()
+        if sk_line:
+            lines.append(sk_line)
+            log_event({"event": "skill_scan", "category": "safety", "session": short_session(data), "text": sk_msg})
+        if sk_msg:
+            user_msgs.append(sk_msg)
+    except Exception as exc:  # noqa: BLE001
+        note_error("skill-scan", exc)
 
     out: dict = {}
     if lines:
         out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": "[project-kit]\n" + "\n".join(lines)}
-    if user_msg:
-        out["systemMessage"] = user_msg
+    if user_msgs:
+        out["systemMessage"] = "\n".join(user_msgs)
     if out:
         emit(out)
 
@@ -315,7 +350,8 @@ def on_prompt(data: dict) -> None:
         except Exception as exc:  # noqa: BLE001
             note_error("prompt-ledger", exc)
 
-    if CORRECTION_START.search(prompt) or CORRECTION_ANY.search(prompt):
+    is_correction = bool(CORRECTION_START.search(prompt) or CORRECTION_ANY.search(prompt))
+    if is_correction:
         state["corrections"] = state.get("corrections", 0) + 1
         log_event({"event": "correction", "category": "semantic", "session": sid, "text": prompt[:300]})
         context.append(
@@ -375,6 +411,20 @@ ASK_PATTERNS = [
     (re.compile(r"\b(drop\s+(database|table|schema)|truncate\s+table)\b", re.I), "destructive SQL"),
     (re.compile(r"\b(npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bcargo\s+publish\b"), "package publication"),
     (re.compile(r"(^|[\s'\"/])(\.env(\.local|\.production)?|id_rsa|id_ed25519|credentials\.json|\.aws/credentials)([\s'\"]|$)"), "command touches a credential file"),
+]
+# The judge and the gate, and the records the loops read back as truth: a loop that can edit these can pass by editing them.
+GATE_GLOBS = [".claude/kit/canaries.md", ".claude/kit/canary-runs.jsonl", ".claude/kit/runs.jsonl", ".claude/kit/research-baseline.json",
+              ".claude/kit/ab.jsonl", ".claude/kit/bestof.jsonl", ".claude/kit/config.json", ".claude/kit/*.py", ".claude/kit/state/*",
+              ".claude/kit/signals/*", ".claude/kit/ledger/*", ".claude/hooks/*", ".claude/settings.json", ".claude/settings.local.json"]
+GATE_REASON = ("{path} is part of the judge or the gate, or a record the loops read back as truth (canaries, runs, config, hooks, kit scripts, "
+               "settings, state). A loop that can edit its own judge can pass by editing it. Confirm this change.")
+# The kit's own commands that change settings or move skills: named on the command line, not by touching the file,
+# so the gate-path check above does not catch them. The HUD pane runs these on a click; in chat they need a yes.
+KIT_WRITERS = [
+    (re.compile(r"statusline\.py\s+(?:-\S+\s+)*(install|uninstall)\b"), ".claude/settings.json"),
+    (re.compile(r"kg\.py\s+(?:--root\s+\S+\s+)?author\s+(on|off)\b"), "a Claude Code settings file"),
+    (re.compile(r"kg\.py\s+(?:--root\s+\S+\s+)?skills\s+(off|on|import)\b"), ".claude/skills/"),
+    (re.compile(r"kg\.py\s+(?:--root\s+\S+\s+)?keys\s+(set|unset)\b"), "a user-environment variable"),
 ]
 PROTECTED_KNOWLEDGE = re.compile(r"(^|[/\\])(knowledge|\.claude[/\\](rules|skills|agents))[/\\]|(^|[/\\])CLAUDE(\.local)?\.md$")
 
@@ -470,6 +520,12 @@ def on_pre_tool(data: dict) -> None:
         hit = protected_in_command(cmd, globs) if globs else ""
         if hit:
             return decide("ask", PROTECTED_REASON.format(path=project_relative(hit)))
+        gate_hit = protected_in_command(cmd, GATE_GLOBS)
+        if gate_hit:
+            return decide("ask", GATE_REASON.format(path=project_relative(gate_hit)))
+        for pat, what in KIT_WRITERS:
+            if pat.search(cmd):
+                return decide("ask", f"This kit command writes {what}. Confirm it; the HUD pane runs it on your click, in chat it needs your yes.")
         for pat, why in ASK_PATTERNS:
             if pat.search(cmd):
                 return decide("ask", f"Needs the user's confirmation: {why}.")
@@ -479,6 +535,8 @@ def on_pre_tool(data: dict) -> None:
         path = str(tin.get("file_path") or "").replace("\\", "/")
         if path.endswith(".claude/constitution.md"):
             return decide("ask", "The constitution holds invariants the learning loops may not change on their own. Confirm this edit.")
+        if is_protected(path, GATE_GLOBS):
+            return decide("ask", GATE_REASON.format(path=project_relative(path)))
         if PROTECTED_KNOWLEDGE.search(path):
             parts = [str(tin.get("content") or ""), str(tin.get("new_string") or "")]
             for edit in tin.get("edits") or []:
@@ -627,10 +685,23 @@ def guard_transcript(data: dict, sid: str, state: dict) -> list:
         log_event({"event": "model_switch", "category": "scope", "session": sid, "from": s["from"], "to": s["to"]})
         notes.append(f"The answering model changed mid-session: {s['from']} -> {s['to']}. Results from different models are not "
                      "comparable; check `python .claude/kit/guard.py transcript` before trusting a number from this session.")
+    totals = state.setdefault("model_counts", {})
+    for m, n in rep["models"].items():
+        totals[m] = totals.get(m, 0) + n
+    counted = {m: n for m, n in totals.items() if m.startswith("claude-")}
+    main_model = max(counted, key=counted.get) if counted else ""
+    # A one-turn fallback to another model is not a model change; the model that answered most of the turns is.
+    new_models = guard.note_models([main_model]) if main_model and counted[main_model] * 2 >= sum(counted.values()) else []
+    if new_models:
+        log_event({"event": "model_new", "category": "scope", "session": sid, "models": new_models})
+        notes.append(f"A model version not seen in this project before answered most of this session: {new_models[0]}. Instructions "
+                     "written for an earlier model can cost tokens or misfire on a newer one. When convenient: /doctor prompt-audit first "
+                     "(built in, free), then `python .claude/kit/guard.py canary run --bare` and `canary run`, and `canary compare`; "
+                     "/curate reads the result.")
     return notes
 
 
-def guard_stop_gate(sid: str, state: dict) -> dict | None:
+def guard_stop_gate(sid: str, state: dict, last_message: str = "") -> dict | None:
     """When guard.stop_gate is on, the fast verification command must pass before Claude may stop with changes on disk."""
     gcfg = config().get("guard") or {}
     cmd = str((config().get("verify") or {}).get("fast") or "").strip()
@@ -654,28 +725,34 @@ def guard_stop_gate(sid: str, state: dict) -> dict | None:
         state["gate_attempts"] = 0
         return None
     state["gate_attempts"] = attempts + 1
-    log_event({"event": "stop_gate", "category": "verify", "session": sid, "exit": code, "attempt": attempts + 1})
+    false_success = code > 0 and claims_done(last_message)  # a check that could not run proves nothing about the claim
+    log_event({"event": "stop_gate", "category": "verify", "session": sid, "exit": code, "attempt": attempts + 1, "false_success": false_success})
+    if false_success:
+        # No self-rating involved: the message said done, the project's own check says otherwise.
+        log_event({"event": "false_success", "category": "verify", "session": sid, "text": last_message[:200]})
     tail = redact(output)[-1500:].strip()
-    last = attempts + 1 >= limit
+    final = attempts + 1 >= limit
     return {"decision": "block", "reason": (
         f"[project-kit] verify.fast failed (exit {code}, attempt {attempts + 1} of {limit}): {cmd}\n{tail}\n"
         "Fix the failure and run the command again before stopping. Do not weaken, skip or delete the check."
-        + (" This was the last attempt; if it cannot be fixed, stop and tell the user exactly what fails." if last else ""))}
+        + (" The message said the work was done while this check fails; that is logged as a false success. "
+           "Report results only with the command and its exit status." if false_success else "")
+        + (" This was the last attempt; if it cannot be fixed, stop and tell the user exactly what fails." if final else ""))}
 
 
 def on_stop(data: dict) -> None:
     sid = short_session(data)
     messages = []
     gate = None
+    last = str(data.get("last_assistant_message") or "")
     try:
         state_for_gate = load_state(sid)
-        gate = guard_stop_gate(sid, state_for_gate)
+        gate = guard_stop_gate(sid, state_for_gate, last)
         save_state(sid, state_for_gate)
     except Exception as exc:  # noqa: BLE001
         note_error("stop-gate", exc)
     if data.get("stop_hook_active") and not gate:
         return
-    last = str(data.get("last_assistant_message") or "")
     if config().get("ledger", {}).get("enabled", True):
         try:
             import ledger as lg  # noqa: PLC0415

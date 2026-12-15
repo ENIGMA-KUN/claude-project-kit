@@ -29,11 +29,14 @@ MANAGED = [
     ".claude/kit/runlog.py",
     ".claude/kit/review.py",
     ".claude/kit/upkeep.py",
+    ".claude/kit/council.py",
     ".claude/kit/guard.py",
+    ".claude/kit/statusline.py",
     ".claude/hooks/kit_hook.py",
     ".claude/rules/knowledge-authoring.md",
     ".claude/agents/verifier.md",
     ".claude/agents/curator.md",
+    ".claude/agents/design-judge.md",
     "knowledge/_schema.md",
 ]
 MANAGED_PREFIXES = [".claude/skills/"]
@@ -49,6 +52,7 @@ GITIGNORE_LINES = [
     ".claude/kit/ledger/",
     ".claude/kit/briefs/",
     ".claude/kit/reviews/",
+    ".claude/kit/bestof/",
     ".claude/kit/backup/",
     ".claude/kit/incoming/",
     ".claude/settings.local.json",
@@ -112,6 +116,8 @@ def main() -> int:
         dst = target / rel
         if rel == ".claude/kit/config.json":
             continue  # merged below
+        if any(rel == line or rel.startswith(line) for line in GITIGNORE_LINES):
+            continue  # local state (signals, state, backup, ...) never ships out of the template
         is_text = src.suffix in {".md", ".py", ".json", ".yaml", ".yml", ".txt", ""}
         new_bytes = substitute(rel, src.read_text(encoding="utf-8"), py).encode("utf-8") if is_text else src.read_bytes()
 

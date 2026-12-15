@@ -20,7 +20,15 @@ Commands:
   codemap               regenerate .claude/kit/code-map.yaml from the file tree
   mermaid               print the graph as a Mermaid flowchart
   log MESSAGE           prepend an entry to knowledge/log.md
-  doctor                installation health and context-maturity estimate
+  doctor [--json]       installation health, context maturity; --json adds the HUD: layers, guards, canary, ledger,
+                        recalled lessons, upkeep, skill scan, every skill, command, agent and hook with its source
+  skills list           every skill, command and agent this project sees (project, plugin, user) and whether it is on
+  skills off|on NAME    move a project skill between .claude/skills/ and .claude/skills-off/
+  skills import SRC NAME  copy a skill, command or agent from a folder, a sibling project or the kit template, scanned first
+  skills available SRC  what a folder offers for import; skills browse [DIR] lists folders with counts; skills scan runs guard.py
+  keys [list|set|unset] environment variables the tools expect, set or not (never the value); set stores one in the user scope
+  author [on|off]       author mode: Claude Code's commit and PR attribution hidden (on) or back to its default (off) in your user
+                        settings, or with --scope project|local in the project's; author alone says which file decides
 """
 from __future__ import annotations
 
@@ -30,12 +38,14 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-KIT_VERSION = "1.4.0"
+KIT_VERSION = "1.5.0"
 
 TYPE_DIRS = {
     "architecture": "architecture",
@@ -53,6 +63,7 @@ SERVED_STATUSES = {"active"}
 STRONG_RELATIONS = {"depends_on", "supersedes", "superseded_by", "part_of", "implements"}
 KNOWN_RELATIONS = STRONG_RELATIONS | {"related", "contradicts", "caused_by", "fixes", "example_of"}
 RESERVED_FILES = {"index.md", "log.md", "readme.md"}
+LESSON_KINDS = {"fact", "steering"}  # fact: project knowledge no model could know; steering: compensates for a model weakness
 DEFAULT_REVIEW_DAYS = {
     "architecture": 60,
     "decision": 180,
@@ -799,7 +810,7 @@ def rule_frontmatter_has_paths(path: Path) -> bool:
     return bool(meta.get("paths"))
 
 
-def doctor(root: Path) -> dict:
+def doctor(root: Path, session: str = "") -> dict:
     report: dict = {"root": str(root), "python": sys.version.split()[0], "checks": [], "warnings": []}
     cfg = load_config(root)
     claude_md = root / "CLAUDE.md"
@@ -834,7 +845,7 @@ def doctor(root: Path) -> dict:
     if settings.exists():
         try:
             data = json.loads(settings.read_text(encoding="utf-8"))
-            blob = json.dumps(data.get("hooks", {}))
+            blob = json.dumps(data.get("hooks", {}) if isinstance(data, dict) else {})
             hooks_ok = "kit_hook.py" in blob
             report["checks"].append("settings.json: kit hooks " + ("registered" if hooks_ok else "NOT registered"))
         except ValueError as exc:
@@ -881,8 +892,6 @@ def doctor(root: Path) -> dict:
     so = cfg.get("second_opinion", {})
     if so.get("enabled"):
         cmd = str(so.get("command") or "").split()
-        import shutil  # noqa: PLC0415
-
         found = bool(cmd) and shutil.which(cmd[0]) is not None
         report["checks"].append(f"second opinion: on, command {cmd[0] if cmd else '(none)'} {'found' if found else 'NOT found on PATH'}")
         if not found:
@@ -897,7 +906,7 @@ def doctor(root: Path) -> dict:
     latest = str(((up_state.get("last") or {}).get("kit") or {}).get("latest") or "")
     behind = bool(latest) and _version_key(latest) > _version_key(KIT_VERSION)
     tools = (up_state.get("last") or {}).get("tools") or []
-    flagged = sum(1 for t in tools if any(f[0] in ("archived", "deprecated", "license", "moved", "stale") for f in t.get("flags", [])))
+    flagged = sum(1 for t in tools if isinstance(t, dict) and any(isinstance(f, (list, tuple)) and f and f[0] in ("archived", "deprecated", "license", "moved", "stale") for f in t.get("flags") or []))
     report["checks"].append(f"upkeep: mode {mode}, last check {last_check}, kit {KIT_VERSION}"
                             + (f" ({latest} available)" if behind else "") + (f", {flagged} watched tools flagged" if flagged else ""))
     if behind:
@@ -905,13 +914,989 @@ def doctor(root: Path) -> dict:
     report["upkeep_mode"] = mode
     report["research_protected_paths"] = len(protected)
     report["second_opinion"] = bool(so.get("enabled"))
-    return report
+    return hud_sections(root, cfg, report, nodes, session)
 
 
 def _version_key(version: str) -> tuple:
     m = re.match(r"^v?(\d+(?:\.\d+)*)", version.strip())
     parts = [int(x) for x in m.group(1).split(".")] if m else [0]
     return tuple(parts + [0] * (4 - len(parts)))
+
+
+# ----------------------------------------------------------------------------- hud
+
+KIT_SKILL_NAMES = {"kit-init", "learn", "reflect", "curate", "recall", "decide", "experiment", "second-opinion", "upkeep", "handoff",
+                   "loop-contract", "audit", "best-of", "design-loop", "council", "adopt", "kit-adopt"}
+KIT_AGENT_NAMES = {"verifier", "curator", "design-judge"}
+ITEM_DIRS = {"skill": "skills", "command": "commands", "agent": "agents"}
+UPKEEP_ACT = {"archived", "deprecated", "license", "moved"}
+
+
+def home_claude() -> Path:
+    return Path.home() / ".claude"
+
+
+def read_json_file(path: Path, default):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+    return data if isinstance(data, type(default)) or default is None else default
+
+
+def frontmatter_of(path: Path) -> dict:
+    try:
+        meta, _, _ = parse_frontmatter(path.read_text(encoding="utf-8", errors="replace")[:6000])
+    except OSError:
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+KIT_IMPORT_ERRORS: dict = {}
+
+
+def kit_module(name: str, root: Path):
+    """Import one of the engine files next to kg.py and point its module-level paths at root (they are computed for its own folder)."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        mod = __import__(name)
+    except Exception as exc:  # noqa: BLE001
+        KIT_IMPORT_ERRORS[name] = f"{type(exc).__name__}: {exc}"
+        return None
+    kit = root / ".claude" / "kit"
+    if name == "guard":
+        mod.ROOT, mod.KIT = root, kit
+        mod.CANARY_FILE, mod.CANARY_LOG = kit / "canaries.md", kit / "canary-runs.jsonl"
+    return mod
+
+
+def note_event(root: Path, event: dict) -> None:
+    """One line in the local signal log, so /curate sees what the HUD changed."""
+    try:
+        path = signals_path(root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": dt.datetime.now().isoformat(timespec="seconds"), **event}) + "\n")
+    except OSError:
+        pass
+
+
+def item_record(kind: str, name: str, path: Path, source: str, enabled: bool, rel_base: Path | None) -> dict:
+    meta = frontmatter_of(path)
+    rel = path.as_posix()
+    if rel_base is not None:
+        try:
+            rel = path.relative_to(rel_base).as_posix()
+        except ValueError:
+            pass
+    return {"name": name, "kind": kind, "source": source, "path": rel, "enabled": enabled,
+            "kit": name in (KIT_AGENT_NAMES if kind == "agent" else KIT_SKILL_NAMES),
+            "description": str(meta.get("description") or "").strip()[:200],
+            "toggle": kind == "skill" and source == "project"}
+
+
+def scan_kind(kind: str, folder: Path, source: str, enabled: bool, rel_base: Path | None) -> list:
+    out: list = []
+    if not folder.is_dir():
+        return out
+    if kind == "skill":
+        for sk in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
+            f = sk / "SKILL.md"
+            if sk.is_dir() and not sk.name.startswith(".") and f.is_file():
+                out.append(item_record("skill", sk.name, f, source, enabled, rel_base))
+    elif kind == "command":
+        for f in sorted(folder.rglob("*.md")):
+            parts = f.relative_to(folder).parts
+            if any(p.startswith(".") for p in parts) or len(parts) > 4:
+                continue
+            out.append(item_record("command", f.relative_to(folder).with_suffix("").as_posix().replace("/", ":"), f, source, enabled, rel_base))
+    else:
+        for f in sorted(folder.glob("*.md")):
+            out.append(item_record("agent", f.stem, f, source, enabled, rel_base))
+    return out[:500]
+
+
+def scan_claude_dir(base: Path, source: str, rel_base: Path | None = None) -> list:
+    """Skills (switched on and off), commands and agents under one .claude folder."""
+    return (scan_kind("skill", base / "skills", source, True, rel_base)
+            + scan_kind("skill", base / "skills-off", source, False, rel_base)
+            + scan_kind("command", base / "commands", source, True, rel_base)
+            + scan_kind("agent", base / "agents", source, True, rel_base))
+
+
+def plugin_content_roots(budget_s: float = 1.5) -> list:
+    """(plugin name, folder) for every folder under ~/.claude/plugins that carries a manifest, skills, commands or agents."""
+    base = home_claude() / "plugins"
+    out: list = []
+    if not base.is_dir():
+        return out
+    deadline = time.monotonic() + budget_s
+    for dirpath, dirnames, _ in os.walk(base):
+        here = Path(dirpath)
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
+        if here == base:
+            continue
+        manifest = here / ".claude-plugin" / "plugin.json"
+        if manifest.is_file() or any(d in dirnames for d in ("skills", "commands", "agents")):
+            name = str(read_json_file(manifest, {}).get("name") or "") if manifest.is_file() else ""
+            if not name:
+                name = here.parent.name if re.match(r"^v?\d+(\.\d+)*$", here.name) else here.name
+            out.append((name, here))
+            dirnames[:] = []
+        elif len(here.relative_to(base).parts) >= 5:
+            dirnames[:] = []
+        if len(out) >= 200 or time.monotonic() > deadline:
+            break
+    return out
+
+
+def plugin_items() -> tuple:
+    """Installed plugins' skills, commands, agents, and the hooks their hooks.json registers."""
+    items: list = []
+    hooks: list = []
+    enabled_map = read_json_file(home_claude() / "settings.json", {}).get("enabledPlugins")
+    if not isinstance(enabled_map, dict):
+        enabled_map = {}
+    for name, folder in plugin_content_roots():
+        source = f"plugin:{name}"
+        enabled = not any(k.split("@", 1)[0] == name and v is False for k, v in enabled_map.items() if isinstance(k, str))
+        manifest = read_json_file(folder / ".claude-plugin" / "plugin.json", {})
+        folders = {"skill": [folder / "skills"], "command": [folder / "commands"], "agent": [folder / "agents"]}
+        for kind, key in (("skill", "skills"), ("command", "commands"), ("agent", "agents")):
+            val = manifest.get(key)
+            for p in ([val] if isinstance(val, str) else val if isinstance(val, list) else []):
+                if isinstance(p, str) and ".." not in p:
+                    folders[kind].append(folder / p)
+        seen: set = set()
+        for kind, fs in folders.items():
+            for f in fs:
+                key = f.resolve()
+                if key in seen:
+                    continue
+                seen.add(key)
+                items.extend(scan_kind(kind, f, source, enabled, None))
+        hj = folder / "hooks" / "hooks.json"
+        if hj.is_file():
+            hooks.extend(hooks_in_settings(hj, source))
+    return items, hooks
+
+
+def hooks_in_settings(path: Path, source: str) -> list:
+    """Hook entries of one settings.json or plugin hooks.json: event, matcher, command, source."""
+    data = read_json_file(path, {})
+    out: list = []
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    for event, groups in (hooks if isinstance(hooks, dict) else {}).items():
+        if not isinstance(groups, list):
+            continue
+        for g in groups:
+            if not isinstance(g, dict):
+                continue
+            for h in g.get("hooks") or []:
+                if not isinstance(h, dict):
+                    continue
+                cmd = str(h.get("command") or h.get("prompt") or "")
+                out.append({"event": str(event), "matcher": str(g.get("matcher") or ""), "type": str(h.get("type") or "command"),
+                            "command": cmd[:300], "timeout": h.get("timeout"), "async": bool(h.get("async")),
+                            "source": source, "kit": "kit_hook.py" in cmd})
+    for mod in (data.get("modules") if isinstance(data, dict) and isinstance(data.get("modules"), list) else []):
+        if isinstance(mod, str):
+            out.append({"event": "module", "matcher": "", "type": "module", "command": mod[:300], "timeout": None, "async": False,
+                        "source": source, "kit": False})
+    return out
+
+
+def registered_hooks(root: Path, plugin_hooks: list | None = None) -> list:
+    out = hooks_in_settings(root / ".claude" / "settings.json", "project")
+    out += hooks_in_settings(root / ".claude" / "settings.local.json", "local")
+    out += hooks_in_settings(home_claude() / "settings.json", "user")
+    out += plugin_hooks or []
+    return out
+
+
+def installed_items(root: Path) -> tuple:
+    """Every skill, command and agent this project sees, with its source, plus every registered hook."""
+    items = scan_claude_dir(root / ".claude", "project", root)
+    items += scan_claude_dir(home_claude(), "user", None)
+    p_items, p_hooks = plugin_items()
+    items += p_items
+    return items, registered_hooks(root, p_hooks)
+
+
+def statusline_report(root: Path) -> dict:
+    """Whether a statusLine command is set, and whether it is the kit's (local settings win over project, project over user)."""
+    for label, p in (("local", root / ".claude" / "settings.local.json"), ("project", root / ".claude" / "settings.json"),
+                     ("user", home_claude() / "settings.json")):
+        sl = read_json_file(p, {}).get("statusLine")
+        if isinstance(sl, dict) and sl.get("command"):
+            ours = "statusline.py" in str(sl.get("command"))
+            return {"wired": ours, "where": label, "command": str(sl.get("command"))[:200], "other": not ours,
+                    "script": (root / ".claude" / "kit" / "statusline.py").is_file()}
+    return {"wired": False, "where": "", "command": "", "other": False, "script": (root / ".claude" / "kit" / "statusline.py").is_file()}
+
+
+def guards_report(root: Path, cfg: dict, hooks_registered: bool) -> dict:
+    g = cfg.get("guard") or {}
+    research = [str(x) for x in (cfg.get("research") or {}).get("protected_paths") or [] if str(x).strip()]
+    so = cfg.get("second_opinion") or {}
+    council = cfg.get("council") or {}
+    verify_fast = str((cfg.get("verify") or {}).get("fast") or "").strip()
+    so_cmd = str(so.get("command") or "").split()
+    return {
+        "hooks_registered": hooks_registered,
+        "stop_gate": {"on": bool(g.get("stop_gate")), "verify_fast": verify_fast[:120], "max_attempts": int(g.get("stop_gate_max_attempts", 3) or 3),
+                      "effective": bool(g.get("stop_gate")) and bool(verify_fast)},
+        "research_guard": {"on": bool(research), "protected_paths": len(research),
+                           "baseline": (root / ".claude" / "kit" / "research-baseline.json").is_file()},
+        "second_opinion": {"on": bool(so.get("enabled")), "command": so_cmd[0] if so_cmd else ""},
+        "council": {"on": bool(council.get("enabled")), "members": len(council.get("members") or [])},
+        "self_rule_detection": bool(g.get("self_rule_detection", True)),
+        "report_refusals": bool(g.get("report_refusals", True)),
+        "bestof": {"n": (g.get("bestof") or {}).get("n", 3), "k": (g.get("bestof") or {}).get("k", 3), "rounds": (g.get("bestof") or {}).get("rounds", 1)},
+        "ab_runs": (g.get("ab") or {}).get("runs", 5),
+    }
+
+
+def canary_report(root: Path) -> dict:
+    """Probes, saved sets, and the last comparison (the latest set against the latest earlier set on a different context)."""
+    out: dict = {"probes": 0, "gradeable": 0, "sets": 0, "last_set": None, "last_compare": None}
+    gd = kit_module("guard", root)
+    if gd is None or not hasattr(gd, "compare_sets"):
+        canaries = root / ".claude" / "kit" / "canaries.md"
+        if canaries.is_file():
+            out["probes"] = len(re.findall(r"^### ", canaries.read_text(encoding="utf-8", errors="replace"), re.M))
+        return out
+    try:
+        canaries = gd.load_canaries()
+        out["probes"], out["gradeable"] = len(canaries), sum(1 for c in canaries if c.get("gradeable"))
+        sets = gd.read_canary_sets()
+    except Exception:  # noqa: BLE001
+        return out
+    names = [n for n in sets if sets[n].get("meta")]
+    out["sets"] = len(names)
+    if not names:
+        return out
+    after = names[-1]
+    meta = sets[after]["meta"]
+    out["last_set"] = {"name": after, "date": str(meta.get("ts") or "")[:19], "bare": bool(meta.get("bare")), "runs": len(sets[after]["runs"])}
+    earlier = names[:-1]
+    fp, bare = meta.get("fingerprint"), bool(meta.get("bare"))
+    different = [n for n in earlier if sets[n]["meta"].get("fingerprint") != fp and bool(sets[n]["meta"].get("bare")) == bare]
+    before = (different or earlier or [None])[-1]
+    if not before:
+        return out
+    try:
+        cmp = gd.compare_sets(before, after, sets, gd.canary_settings()["threshold"])
+    except Exception:  # noqa: BLE001
+        return out
+    c = cmp["counts"]
+    verdict = next((v for v in ("REGRESSION", "RETEST", "WORSE", "IMPROVED") if c.get(v)), "SAME")
+    out["last_compare"] = {"before": before, "after": after, "date": out["last_set"]["date"], "verdict": verdict, "counts": c,
+                           "context_changed_files": len(cmp.get("context_changed_files") or []), "model_changed": bool(cmp.get("model_changed")),
+                           "rows": [{"canary": r["canary"], "status": r["status"]} for r in cmp.get("rows") or []][:40]}
+    return out
+
+
+def ledger_report(root: Path, cfg: dict) -> dict:
+    lcfg = cfg.get("ledger") or {}
+    out = {"on": bool(lcfg.get("enabled", True)), "branch": "", "goal": "", "pending_decisions": 0, "approved_decisions": 0,
+           "dead_ends": 0, "open_questions": 0, "next": "", "updated": "", "pending": []}
+    lg = kit_module("ledger", root)
+    if lg is None or not out["on"]:
+        return out
+    try:
+        led = lg.load(root)
+    except Exception:  # noqa: BLE001
+        return out
+    decisions = [d for d in led.get("decisions") or [] if isinstance(d, dict)]
+    pending = [d for d in decisions if d.get("status") == "proposed"]
+    out.update({
+        "branch": str(led.get("branch") or ""),
+        "goal": str((led.get("goal") or {}).get("text") or "")[:200] if isinstance(led.get("goal"), dict) else "",
+        "pending_decisions": len(pending),
+        "approved_decisions": sum(1 for d in decisions if d.get("status") == "approved"),
+        "dead_ends": len(led.get("dead_ends") or []),
+        "open_questions": sum(1 for q in led.get("questions") or [] if isinstance(q, dict) and not q.get("answer")),
+        "next": str((led.get("next") or {}).get("text") or "")[:200] if isinstance(led.get("next"), dict) else "",
+        "updated": str(led.get("updated") or "")[:19],
+        "pending": [{"id": str(d.get("id") or ""), "text": str(d.get("text") or "")[:160], "by": str(d.get("by") or "")} for d in pending[:10]],
+    })
+    return out
+
+
+def recalled_report(root: Path, nodes: dict, session: str = "") -> dict:
+    """Nodes the prompt hook put into context this session: from the session's state file, else from the signal log."""
+    sid = re.sub(r"[^A-Za-z0-9_-]", "", session or "")[:36]
+    ids: list = []
+    if sid:
+        st = read_json_file(root / ".claude" / "kit" / "state" / f"{sid}.json", {})
+        ids = [str(x) for x in st.get("injected") or []]
+    if not ids:
+        events = read_events(root, 7)
+        if not sid:
+            starts = [e for e in events if e.get("event") == "session_start" and e.get("session")]
+            sid = str(starts[-1]["session"]) if starts else ""
+        if sid:
+            seen: set = set()
+            for e in events:
+                if e.get("event") == "injected" and e.get("session") == sid:
+                    for n in e.get("nodes") or []:
+                        if n not in seen:
+                            seen.add(n)
+                            ids.append(str(n))
+    lessons = [i for i in ids if (i in nodes and nodes[i]["type"] == "lesson") or (i not in nodes and i.startswith("lessons/"))]
+    return {"session": sid, "nodes": ids[:40], "count": len(ids), "lessons": len(lessons),
+            "titles": [nodes[i]["title"] if i in nodes else i for i in ids][:12]}
+
+
+def upkeep_report(root: Path, cfg: dict) -> dict:
+    up = cfg.get("upkeep") or {}
+    mode = str(up.get("mode") or "notify")
+    st = read_json_file(root / ".claude" / "kit" / "state" / "upkeep" / "state.json", {})
+    last = st.get("last") or {}
+    latest = str((last.get("kit") or {}).get("latest") or "")
+    behind = bool(latest) and _version_key(latest) > _version_key(KIT_VERSION)
+    tools = []
+    for t in last.get("tools") or []:
+        if not isinstance(t, dict):
+            continue
+        kinds = [str(f[0]) for f in t.get("flags") or [] if isinstance(f, (list, tuple)) and f]
+        level = ("ACT" if set(kinds) & UPKEEP_ACT else "REVIEW" if "stale" in kinds else "UPDATE" if set(kinds) & {"update", "release"}
+                 else "ERROR" if "error" in kinds else "ok")
+        tools.append({"name": str(t.get("name") or ""), "level": level, "flags": kinds})
+    env_off = os.environ.get("CLAUDE_KIT_UPKEEP", "").lower() in ("off", "0", "false", "no")
+    return {"mode": mode, "interval_days": up.get("interval_days", 7), "last_check": str(st.get("checked_at") or "")[:19] or "never",
+            "kit_installed": KIT_VERSION, "latest": latest, "update_available": behind,
+            "major": behind and _version_key(latest)[:1] != _version_key(KIT_VERSION)[:1],
+            "open_flags": sum(1 for t in tools if t["level"] in ("ACT", "REVIEW")),
+            "updates": sum(1 for t in tools if t["level"] == "UPDATE"), "tools": tools, "background": mode != "off" and not env_off}
+
+
+def skill_scan_report(root: Path) -> dict:
+    """The last skill scan: what the session hook reported and has not been acknowledged, plus the last full `skills scan` report."""
+    state_dir = root / ".claude" / "kit" / "state" / "kit"
+    st = read_json_file(state_dir / "skills.json", {})
+    ack = st.get("ack") if isinstance(st.get("ack"), dict) else {}
+    reported = st.get("reported") if isinstance(st.get("reported"), dict) else {}
+    rep = read_json_file(state_dir / "skills-report.json", {})
+    items = [i for i in rep.get("items") or [] if isinstance(i, dict) and ack.get(i.get("file")) != i.get("digest")]
+    open_act = {f for f, d in reported.items() if ack.get(f) != d} | {i["file"] for i in items if i.get("level") == "ACT"}
+    last = ""
+    for p in (state_dir / "skills.json", state_dir / "skills-report.json"):
+        try:
+            last = max(last, dt.datetime.fromtimestamp(p.stat().st_mtime).isoformat(timespec="seconds"))
+        except OSError:
+            pass
+    return {"last": last, "scanned_files": rep.get("files", 0), "flagged": len(open_act), "act": len(open_act),
+            "review": sum(1 for i in items if i.get("level") == "REVIEW"), "acked": len(ack), "files": sorted(open_act)[:20],
+            "items": [{"file": i.get("file", ""), "name": i.get("name", ""), "source": i.get("source", ""), "level": i.get("level", ""),
+                       "findings": len(i.get("findings") or [])} for i in items[:40]]}
+
+
+def layers_report(root: Path, cfg: dict, rep: dict) -> list:
+    """The five layers as the README names them, each item with its on/off state and a one-line status."""
+    g, c, led, up, sc, sl, kn, rc = (rep["guards"], rep["canary"], rep["ledger"], rep["upkeep"], rep["skill_scan"], rep["statusline"],
+                                     rep["knowledge"], rep["recalled"])
+    au = rep["author"]
+    skills = rep["skills"]
+
+    def has(kind: str, name: str) -> bool:
+        return any(s["kind"] == kind and s["name"] == name and s["enabled"] for s in skills)
+
+    def item(name: str, on, state: str = "", toggle: str = "") -> dict:
+        d = {"name": name, "on": on, "state": state}
+        if toggle:
+            d["toggle"] = toggle
+        return d
+
+    kit_py = root / ".claude" / "kit"
+    lc = c.get("last_compare")
+    canary_state = f"{c['probes']} probes" + (f", {c['gradeable']} with graders" if c["probes"] else "")
+    canary_state += f", last compare {lc['verdict']} ({lc['date'][:10]})" if lc else (", run but not compared yet" if c.get("last_set") else ", no runs yet")
+    retrieval = cfg.get("retrieval") or {}
+    memory = [
+        item("knowledge graph", kn["nodes"] > 0, f"{kn['active']} active of {kn['nodes']} nodes" + (f", {kn['stale']} stale" if kn["stale"] else "")
+             + (f", {kn['proposals']} proposals pending" if kn["proposals"] else "")),
+        item("recall on each prompt", bool(retrieval.get("enabled", True)), f"{rc['count']} nodes recalled this session, {rc['lessons']} lessons"),
+        item("task ledger", led["on"], (f"branch {led['branch'] or '?'}: {led['pending_decisions']} pending, {led['approved_decisions']} approved decisions"
+                                        + (f", next: {led['next'][:60]}" if led["next"] else "")) if led["on"] else "off in config"),
+        item("/kit-init", has("skill", "kit-init"), "adapted to this repo" if cfg.get("initialized") else "not run yet"),
+        item("/decide, /handoff, /recall", all(has("skill", s) for s in ("decide", "handoff", "recall")), ""),
+    ]
+    loops = [
+        item("/learn and /reflect", has("skill", "learn") and has("skill", "reflect"), f"reflect nudge after {cfg.get('reflect_nudge_threshold', 3)} friction points"),
+        item("/curate", has("skill", "curate"), f"last run {cfg.get('last_curate') or 'never'}, due every {cfg.get('curate_every_days', 7)} days"),
+        item("canary gate", c["probes"] > 0, canary_state),
+        item("/loop-contract and /audit", has("skill", "loop-contract") and has("skill", "audit"), ""),
+        item("constitution", (root / ".claude" / "constitution.md").is_file(), "edits ask first"),
+    ]
+    guards = [
+        item("hooks", g["hooks_registered"], f"{sum(1 for h in rep['hooks'] if h['kit'])} kit hook entries in settings"),
+        item("stop gate", g["stop_gate"]["on"], ("verify.fast: " + (g["stop_gate"]["verify_fast"] or "not set, so the gate does nothing")) if g["stop_gate"]["on"]
+             else "off (guard.stop_gate in config)"),
+        item("research guard", g["research_guard"]["on"], (f"{g['research_guard']['protected_paths']} protected paths, baseline "
+                                                           + ("present" if g["research_guard"]["baseline"] else "missing")) if g["research_guard"]["on"]
+             else "off (research.protected_paths empty)"),
+        item("self-rule detection", g["self_rule_detection"], "rules Claude sets for itself become proposed decisions"),
+        item("refusal and model-switch reports", g["report_refusals"], "read from the transcript at Stop"),
+        item("skill scan", (kit_py / "guard.py").is_file(), f"{sc['flagged']} file(s) to act on" if sc["flagged"] else ("nothing open" + (f", last {sc['last'][:10]}" if sc["last"] else ""))),
+        item("guard.py diff and transcript", (kit_py / "guard.py").is_file(), "run by the verifier before every verdict"),
+        item("verifier agent", has("agent", "verifier"), ""),
+        item("author mode", au["on"], au["state"], toggle="author"),
+    ]
+    judged = [
+        item("/best-of", has("skill", "best-of"), f"n={g['bestof']['n']}, k={g['bestof']['k']}, rounds={g['bestof']['rounds']}"),
+        item("framing test (/experiment ab)", has("skill", "experiment"), f"{g['ab_runs']} runs per arm"),
+        item("second opinion", g["second_opinion"]["on"], (f"command {g['second_opinion']['command'] or '(none)'}" if g["second_opinion"]["on"]
+                                                           else "off; sends the diff to another provider when on")),
+        item("council", g["council"]["on"], f"{g['council']['members']} members" if g["council"]["on"] else "off"),
+        item("/design-loop", has("skill", "design-loop") and has("agent", "design-judge"), ""),
+    ]
+    upkeep = [
+        item("update check", up["background"], f"mode {up['mode']}, last check {up['last_check']}"),
+        item("kit version", not up["update_available"], KIT_VERSION + (f", {up['latest']} available" if up["update_available"] else ", current")),
+        item("watched tools", up["open_flags"] == 0, f"{len(up['tools'])} watched, {up['open_flags']} flagged, {up['updates']} with new releases"),
+        item("new-model notice", g["report_refusals"], "a model new to the project triggers the bare-versus-context comparison"),
+        item("status line", sl["wired"], f"wired in {sl['where']} settings" if sl["wired"]
+             else ("another statusLine is set; `statusline.py install --replace` swaps it" if sl["other"] else "not wired: `python .claude/kit/statusline.py install`")),
+    ]
+    out = []
+    for key, title, items in (("memory", "Memory", memory), ("loops", "Loops", loops), ("guards", "Guards", guards),
+                              ("judged", "Judged compute", judged), ("upkeep", "Upkeep", upkeep)):
+        on = sum(1 for i in items if i["on"])
+        out.append({"key": key, "title": title, "on": on, "of": len(items), "items": items})
+    return out
+
+
+def hud_sections(root: Path, cfg: dict, report: dict, nodes: dict, session: str = "") -> dict:
+    """Everything the status line and the HUD pane show, added to the doctor report."""
+    items, hooks = installed_items(root)
+    report["skills"], report["hooks"] = items, hooks
+    report["guards"] = guards_report(root, cfg, bool(report.get("hooks_registered")))
+    report["canary"] = canary_report(root)
+    report["ledger"] = ledger_report(root, cfg)
+    report["recalled"] = recalled_report(root, nodes, session)
+    report["upkeep"] = upkeep_report(root, cfg)
+    report["skill_scan"] = skill_scan_report(root)
+    report["statusline"] = statusline_report(root)
+    report["keys"] = keys_report()
+    report["author"] = author_report(root)
+    report["kit"] = {"version": KIT_VERSION, "latest": report["upkeep"]["latest"], "update_available": report["upkeep"]["update_available"],
+                     "initialized": bool(cfg.get("initialized")), "project": (cfg.get("project") or {}).get("name") or root.name}
+    report["knowledge"] = {"nodes": len(nodes), "active": sum(1 for n in nodes.values() if n["status"] == "active"),
+                           "stale": len(stale_report(root, nodes)),
+                           "proposals": sum(1 for n in nodes.values() if n["type"] == "proposal" and n["status"] == "proposed")}
+    report["layers"] = layers_report(root, cfg, report)
+    report["generated"] = dt.datetime.now().isoformat(timespec="seconds")
+    counts = Counter(i["source"].split(":")[0] for i in items if i["kind"] == "skill")
+    off = sum(1 for i in items if i["kind"] == "skill" and not i["enabled"] and i["source"] == "project")
+    report["checks"].append(f"skills: {counts.get('project', 0)} project, {counts.get('plugin', 0)} plugin, {counts.get('user', 0)} user"
+                            + (f", {off} switched off" if off else "") + f"; {len(hooks)} hook entries registered")
+    sl = report["statusline"]
+    if sl["wired"]:
+        report["checks"].append(f"status line: wired in {sl['where']} settings")
+    elif sl["script"]:
+        report["warnings"].append("status line not wired: `python .claude/kit/statusline.py install` adds it to .claude/settings.json"
+                                  + (" (replacing the statusLine set there)" if sl["other"] else "") + "; offer it, and run it only on the user's yes")
+    au = report["author"]
+    report["checks"].append(f"author mode: on, {au['state']}" if au["on"]
+                            else "author mode: off; `python .claude/kit/kg.py author on` keeps Claude Code's trailer out of commits and PRs on this "
+                                 "machine (user settings); offer it once, run it only on the user's yes")
+    return report
+
+
+# ---------------------------------------------------------------------------- skills
+
+
+def kit_template_dir(root: Path) -> Path | None:
+    """The kit's template folder: from kit_home in config, or from kg.py's own place inside a kit checkout."""
+    cands = []
+    home = str(load_config(root).get("kit_home") or "")
+    if home:
+        cands.append(Path(home) / "template")
+    here = Path(__file__).resolve()
+    if len(here.parents) > 2 and here.parents[2].name == "template":
+        cands.append(here.parents[2])
+    for c in cands:
+        if (c / ".claude" / "skills").is_dir():
+            return c.resolve()
+    return None
+
+
+def resolve_source(root: Path, source: str) -> Path:
+    """A folder to import from: a path, a sibling project's name, or `kit` for the kit template."""
+    if source.strip().lower() in ("kit", "template"):
+        t = kit_template_dir(root)
+        if t is None:
+            raise SystemExit("the kit template was not found; set kit_home in .claude/kit/config.json or give a folder")
+        return t
+    p = Path(source).expanduser()
+    if p.is_dir():
+        return p.resolve()
+    sib = root.parent / source
+    if sib.is_dir():
+        return sib.resolve()
+    raise SystemExit(f"{source} is not a folder; give a path, a sibling project's name, or `kit` for the kit template")
+
+
+def find_item(folder: Path, name: str, kind: str = "") -> tuple | None:
+    base = folder / ".claude"
+    for k in ([kind] if kind else ["skill", "command", "agent"]):
+        if k == "skill":
+            for sub in ("skills", "skills-off"):
+                if (base / sub / name / "SKILL.md").is_file():
+                    return "skill", base / sub / name
+        elif k == "command":
+            f = base / "commands" / (name.replace(":", "/") + ".md")
+            if f.is_file():
+                return "command", f
+        elif k == "agent" and (base / "agents" / (name + ".md")).is_file():
+            return "agent", base / "agents" / (name + ".md")
+    return None
+
+
+def available_items(root: Path, folder: Path) -> dict:
+    """What one folder offers for import, with a note on which names the current project already has."""
+    label = "kit template" if kit_template_dir(root) == folder.resolve() else folder.name
+    here = {(i["kind"], i["name"]) for i in scan_claude_dir(root / ".claude", "project", root)}
+    items = scan_claude_dir(folder / ".claude", label, folder)
+    for i in items:
+        i["installed"] = (i["kind"], i["name"]) in here
+        i["toggle"] = False
+    return {"folder": str(folder), "label": label, "kit": (folder / ".claude" / "kit" / "kg.py").is_file(), "items": items,
+            "same_project": folder.resolve() == root.resolve()}
+
+
+def browse_folders(root: Path, folder: Path) -> dict:
+    """Folders inside `folder` (default: the project's parent) and how many skills, commands and agents each offers."""
+    entries = []
+    try:
+        children = sorted((p for p in folder.iterdir() if p.is_dir()), key=lambda p: p.name.lower())
+    except OSError as exc:
+        raise SystemExit(f"cannot list {folder}: {exc}")
+    for p in children[:400]:
+        if p.name.startswith(".") or p.name in SKIP_DIRS:
+            continue
+        base = p / ".claude"
+
+        def count(sub: str, pattern: str) -> int:
+            d = base / sub
+            try:
+                return sum(1 for _ in d.glob(pattern)) if d.is_dir() else 0
+            except OSError:
+                return 0
+
+        entries.append({"name": p.name, "path": str(p), "kit": (base / "kit" / "kg.py").is_file(), "claude": base.is_dir(),
+                        "skills": count("skills", "*/SKILL.md") + count("skills-off", "*/SKILL.md"), "commands": count("commands", "**/*.md"),
+                        "agents": count("agents", "*.md"), "current": p.resolve() == root.resolve()})
+    template = kit_template_dir(root)
+    return {"folder": str(folder), "parent": str(folder.parent) if folder.parent != folder else "", "entries": entries,
+            "template": str(template) if template else ""}
+
+
+def read_skill_bytes(path: Path) -> tuple:
+    """Head and tail of a file for scanning and digesting, matching guard.scan_skills so the ack key agrees with the scan."""
+    import hashlib  # noqa: PLC0415
+
+    size = path.stat().st_size
+    with path.open("rb") as fh:
+        if size > 2_000_000:
+            raw = fh.read(262_144)
+            fh.seek(max(0, size - 262_144))
+            raw += b"\n" + fh.read()
+        else:
+            raw = fh.read()
+    return raw, size, hashlib.sha256(raw).hexdigest()[:16]
+
+
+def scan_tree(gd, base: Path) -> tuple:
+    """Scan every scannable file under base (a staging copy), dropping symlinks and dependency folders, with no file cap.
+    Returns (items, digests) where digests maps each file to the head-and-tail digest guard.py would record."""
+    files = [base] if base.is_file() else [
+        p for p in sorted(base.rglob("*"))
+        if p.is_file() and not p.is_symlink() and gd.SKILL_FILE_RE.search(p.as_posix())
+        and not any(part in gd.SKIP_DIRS or part.startswith(".") for part in p.relative_to(base).parts[:-1])]
+    items, digests = [], {}
+    for p in files:
+        try:
+            raw, size, digest = read_skill_bytes(p)
+        except OSError:
+            continue
+        digests[p] = digest
+        findings = gd.scan_skill_text(raw.decode("utf-8-sig", errors="replace"))
+        if size > 2_000_000:
+            findings.append({"rule": "oversized", "level": "REVIEW", "line": 0, "detail": f"{size // 1_000_000} MB file; only the ends were scanned", "text": ""})
+        if findings:
+            label = base.name if base.is_file() else p.relative_to(base).as_posix()
+            items.append({"file": label, "level": "ACT" if any(f["level"] == "ACT" for f in findings) else "REVIEW", "findings": findings[:12]})
+    return items, digests
+
+
+def render_item_findings(items: list) -> str:
+    lines = []
+    for it in items:
+        lines.append(f"  {it['level']:<6} {it['file']}")
+        for f in it["findings"][:8]:
+            lines.append(f"         line {f['line']}: {f['rule']}, {f['detail']}" + (f"\n           | {f['text']}" if f.get("text") else ""))
+    return "\n".join(lines)
+
+
+def ack_files(gd, digests: dict) -> int:
+    """Record exactly the files the scan read, at the digest it computed, so `guard.py skills` does not report them again."""
+    st = gd.load_skills_state()
+    ack = st.setdefault("ack", {})
+    for p, digest in digests.items():
+        ack[gd.skill_rel(p)] = digest
+    gd.save_skills_state(st)
+    return len(digests)
+
+
+def import_item(root: Path, source: str, name: str, kind: str = "", force: bool = False) -> dict:
+    """Copy a skill, command or agent from another project or the kit template, after guard.py's skill scan."""
+    folder = resolve_source(root, source)
+    found = find_item(folder, name, kind)
+    if not found:
+        raise SystemExit(f"no {kind or 'skill, command or agent'} named '{name}' in {folder}")
+    k, src = found
+    dest = root / ".claude" / ITEM_DIRS[k] / (name if k == "skill" else name.replace(":", "/") + ".md")
+    if src.resolve() == dest.resolve():
+        raise SystemExit(f"{name} already lives in this project")
+    off = root / ".claude" / "skills-off" / name
+    if dest.exists() or (k == "skill" and off.exists()):
+        raise SystemExit(f"{dest.relative_to(root).as_posix() if dest.exists() else off.relative_to(root).as_posix()} already exists; remove it first")
+    gd = kit_module("guard", root)
+    scanned = gd is not None and hasattr(gd, "scan_skill_text") and hasattr(gd, "load_skills_state")
+    if not scanned and not force:
+        raise SystemExit(f"skill scan unavailable (guard.py failed to import: {KIT_IMPORT_ERRORS.get('guard', 'missing or older than kg.py')}); "
+                         "reinstall the kit (python install.py .) or pass --force to import without a scan")
+    # Copy into a staging folder first, scan exactly what was copied (symlinks dropped), then keep or discard it as one step.
+    def drop_symlinks(directory: str, names: list) -> list:
+        skip = {"__pycache__", ".git", "node_modules"}
+        return [n for n in names if n in skip or os.path.islink(os.path.join(directory, n))]
+
+    stage = dest.with_name(dest.name + ".importing")
+    if stage.exists():
+        shutil.rmtree(stage, ignore_errors=True)
+    stage.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_dir():
+        shutil.copytree(src, stage, ignore=drop_symlinks)
+    else:
+        shutil.copy2(src, stage)
+    try:
+        findings, digests = scan_tree(gd, stage) if scanned else ([], {})
+        act = [i for i in findings if i["level"] == "ACT"]
+        result = {"kind": k, "name": name, "source": str(folder), "destination": dest.relative_to(root).as_posix(), "findings": findings,
+                  "scanned": scanned, "refused": bool(act) and not force, "forced": (bool(act) or not scanned) and force, "acked": 0}
+        if result["refused"]:
+            shutil.rmtree(stage, ignore_errors=True)
+            return result
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        stage.rename(dest)
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    if scanned:
+        rebased = {dest if src.is_file() else dest / p.relative_to(stage): dg for p, dg in digests.items()}
+        result["acked"] = ack_files(gd, rebased)
+    note_event(root, {"event": "skill_import", "category": "config", "kind": k, "name": name, "source": str(folder),
+                      "findings": len(findings), "forced": result["forced"], "scanned": scanned})
+    return result
+
+
+def toggle_skill(root: Path, name: str, on: bool) -> dict:
+    """Move a project skill between .claude/skills/ and .claude/skills-off/; Claude Code has no per-skill switch of its own."""
+    src = root / ".claude" / ("skills-off" if on else "skills") / name
+    dst = root / ".claude" / ("skills" if on else "skills-off") / name
+    if not (src / "SKILL.md").is_file():
+        if (dst / "SKILL.md").is_file():
+            return {"name": name, "enabled": on, "changed": False, "path": dst.relative_to(root).as_posix()}
+        hint = " (plugin skills are switched with /plugin, user skills live in ~/.claude/skills)"
+        raise SystemExit(f"no project skill named '{name}'{hint}")
+    if dst.exists():
+        raise SystemExit(f"{dst.relative_to(root).as_posix()} already exists; remove one of the two copies first")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dst))
+    note_event(root, {"event": "skill_toggle", "category": "config", "name": name, "enabled": on})
+    return {"name": name, "enabled": on, "changed": True, "path": dst.relative_to(root).as_posix()}
+
+
+def run_skill_scan(root: Path) -> dict:
+    """guard.py's full skill scan for this root, saved for the HUD."""
+    gd = kit_module("guard", root)
+    if gd is None or not hasattr(gd, "scan_skills"):
+        raise SystemExit("guard.py was not found next to kg.py")
+    report = gd.scan_skills()
+    st = gd.load_skills_state()
+    st["fingerprint"] = gd.skills_fingerprint()
+    gd.save_skills_state(st)
+    path = root / ".claude" / "kit" / "state" / "kit" / "skills-report.json"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**report, "scanned_at": dt.datetime.now().isoformat(timespec="seconds")}, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+    return report
+
+
+def render_items(items: list) -> str:
+    lines = []
+    for kind in ("skill", "command", "agent"):
+        rows = [i for i in items if i["kind"] == kind]
+        if not rows:
+            continue
+        lines.append(f"{kind}s ({len(rows)})")
+        width = min(max(len(i["name"]) for i in rows), 32)
+        for i in rows:
+            state = "on " if i["enabled"] else "off"
+            flag = " [kit]" if i["kit"] else ""
+            extra = "  /plugin to switch" if i["source"].startswith("plugin") else ("  installed here" if i.get("installed") else "")
+            lines.append(f"  {state}  {i['name']:<{width}}  {i['source']}{flag}{extra}")
+    return "\n".join(lines) if lines else "nothing installed"
+
+
+# ------------------------------------------------------------------------------ keys
+
+# Environment variables the kit's tools and the optional providers around it read. Values are never read back,
+# printed or stored by the kit: the check says only whether a name is set, and `keys set` writes the user's own
+# environment (the user scope of the Windows registry), never a file in the project.
+KEY_CATALOG = [
+    ("ELEVENLABS_API_KEY", "ElevenLabs narrator for the explainer video (video/build_video.py)"),
+    ("GITHUB_TOKEN", "upkeep.py: a higher GitHub API rate limit for the update and watchlist checks (GH_TOKEN works too)"),
+    ("OPENAI_API_KEY", "Codex CLI, when it is the second-opinion or council command"),
+    ("GEMINI_API_KEY", "Gemini CLI, when it is the second-opinion or council command"),
+]
+KEY_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+# System variables the kit never sets or removes: overwriting one of these in the user scope breaks the account.
+PROTECTED_KEYS = {"path", "pathext", "temp", "tmp", "psmodulepath", "onedrive", "userprofile", "home", "comspec", "windir", "systemroot"}
+
+
+def key_status(name: str, purpose: str = "") -> dict:
+    """Whether one variable is set in the user's environment (Windows registry, user scope) or in this process; never its value."""
+    user = None
+    if os.name == "nt":
+        user = False
+        try:
+            import winreg  # noqa: PLC0415
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+                value, _ = winreg.QueryValueEx(key, name)
+                user = bool(str(value).strip())
+        except OSError:
+            user = False
+    process = bool((os.environ.get(name) or "").strip())
+    return {"name": name, "purpose": purpose, "set": bool(user or process), "user": user, "process": process,
+            "where": "user" if user else ("process" if process else "")}
+
+
+def keys_report(names: list | None = None) -> list:
+    catalog = dict(KEY_CATALOG)
+    wanted = list(catalog) + [n for n in (names or []) if n not in catalog]
+    return [key_status(n, catalog.get(n, "")) for n in wanted if KEY_NAME_RE.match(n)]
+
+
+def set_key(name: str, value: str) -> str:
+    """Store (or with an empty value remove) a user-scope environment variable. The value travels on stdin, never on a command line."""
+    if not KEY_NAME_RE.match(name):
+        raise SystemExit(f"{name!r} is not an environment variable name (letters, digits and underscores)")
+    if name.lower() in PROTECTED_KEYS:
+        raise SystemExit(f"{name} is a system variable, not a key; the kit never sets or removes it (change it in the Windows environment settings)")
+    if os.name != "nt":
+        raise SystemExit(f"user-scope environment variables are stored through the Windows registry; on this system add "
+                         f"`export {name}=...` to your shell profile yourself (the kit writes no file for it)")
+    # The value crosses to PowerShell as base64 of its UTF-8 bytes: a redirected stdin is otherwise decoded with the
+    # console's OEM code page, which corrupts every non-ASCII character.
+    import base64  # noqa: PLC0415
+
+    payload = base64.b64encode(value.encode("utf-8")).decode("ascii")
+    script = ("$v = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim())); "
+              "$v = $v -replace '[\\r\\n]+$', ''; "
+              f"if ($v.Length -eq 0) {{ [Environment]::SetEnvironmentVariable('{name}', $null, 'User'); 'removed' }} "
+              f"else {{ [Environment]::SetEnvironmentVariable('{name}', $v, 'User'); 'stored' }}")
+    try:
+        res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], input=payload, capture_output=True,
+                             text=True, encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SystemExit(f"could not run PowerShell to store {name}: {exc}")
+    if res.returncode != 0:
+        raise SystemExit(f"storing {name} failed: {(res.stderr or res.stdout).strip()[:300]}")
+    return res.stdout.strip() or "stored"
+
+
+def keys_cli(root: Path, args) -> int:
+    if args.action in ("set", "unset"):
+        value = "" if args.action == "unset" else sys.stdin.buffer.read().decode("utf-8", "replace")
+        if args.action == "set" and not value.strip():
+            print(f"nothing to store: pipe the value of {args.name} on stdin (it is never read from a command line)")
+            return 2
+        outcome = set_key(args.name, value if args.action == "set" else "")
+        note_event(root, {"event": "key_" + ("set" if outcome == "stored" else "unset"), "category": "config", "name": args.name})
+        status = key_status(args.name)
+        if args.json:
+            print(json.dumps({"name": args.name, "outcome": outcome, **{k: status[k] for k in ("set", "user", "process", "where")}}))
+        else:
+            print(f"{args.name} {outcome} in your user environment"
+                  + ("; programs started from now on see it, a running Claude Code after a restart" if outcome == "stored" else ""))
+        return 0
+    rows = keys_report(args.names)
+    if args.json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    for r in rows:
+        state = "set (user environment)" if r["user"] else ("set in this process only" if r["process"] else "not set")
+        print(f"  {r['name']:<22} {state:<26} {r['purpose']}")
+    return 0
+
+
+# --------------------------------------------------------------------- author mode
+
+ATTRIBUTION_OFF = {"commit": "", "pr": "", "sessionUrl": False}
+SETTINGS_SCOPES = ("local", "project", "user")
+
+
+def settings_file(root: Path, scope: str) -> Path:
+    if scope == "user":
+        return home_claude() / "settings.json"
+    return root / ".claude" / ("settings.local.json" if scope == "local" else "settings.json")
+
+
+def attribution_in(data: dict) -> dict:
+    """What one settings file says about Claude Code's attribution: per field True (hidden), False (shown) or None (unset)."""
+    out = {"commit": None, "pr": None, "session_url": None, "custom": False}
+    att = data.get("attribution")
+    if att is False:
+        out.update(commit=True, pr=True, session_url=True)
+    elif isinstance(att, dict):
+        for field in ("commit", "pr"):
+            if isinstance(att.get(field), str):
+                out[field] = att[field].strip() == ""
+                out["custom"] = out["custom"] or not out[field]
+        if isinstance(att.get("sessionUrl"), bool):
+            out["session_url"] = not att["sessionUrl"]
+    if isinstance(data.get("includeCoAuthoredBy"), bool):
+        for field in ("commit", "pr"):
+            if out[field] is None:
+                out[field] = not data["includeCoAuthoredBy"]
+    return out
+
+
+def author_report(root: Path) -> dict:
+    """Claude Code's attribution as the settings files that apply here decide it (local over project, project over user).
+
+    Author mode is on when both the commit trailer and the PR line are hidden; the session link is reported beside them."""
+    files: dict = {}
+    effective = {"commit": None, "pr": None, "session_url": None}
+    where = {"commit": "", "pr": "", "session_url": ""}
+    custom = False
+    for scope in SETTINGS_SCOPES:
+        path = settings_file(root, scope)
+        data = read_json_file(path, None) if path.is_file() else None
+        if not isinstance(data, dict):
+            files[scope] = None
+            continue
+        seen = attribution_in(data)
+        files[scope] = {k: seen[k] for k in ("commit", "pr", "session_url")}
+        custom = custom or seen["custom"]
+        for field in effective:
+            if effective[field] is None and seen[field] is not None:
+                effective[field], where[field] = seen[field], scope
+    commit_off, pr_off, link_off = bool(effective["commit"]), bool(effective["pr"]), bool(effective["session_url"])
+    on = commit_off and pr_off
+    decided = where["commit"] or where["pr"]
+    if on:
+        state = f"no Claude trailer in commits or PRs ({decided} settings)" + ("" if link_off else "; the session link is still on")
+    elif commit_off or pr_off:
+        state = (f"commit trailer {'off' if commit_off else 'on'}, PR line {'off' if pr_off else 'on'} ({decided} settings); "
+                 "`kg.py author on` hides both")
+    else:
+        state = "Claude Code adds its trailer to commits and its line to PRs; `python .claude/kit/kg.py author on` turns that off for this machine"
+    return {"on": on, "commit_off": commit_off, "pr_off": pr_off, "session_url_off": link_off, "where": decided, "custom": custom,
+            "files": files, "state": state}
+
+
+def backup_settings(root: Path, path: Path, scope: str) -> Path:
+    """A copy of a settings file before the kit rewrites it: project files under .claude/kit/backup/ (gitignored), the user file in ~/.claude/backups/."""
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    if scope == "user":
+        backup = path.parent / "backups" / f"{path.name}.{stamp}.bak"
+    else:
+        backup = root / ".claude" / "kit" / "backup" / stamp / ".claude" / path.name
+    base, n = backup, 1
+    while backup.exists():
+        n += 1
+        backup = base.with_name(f"{base.name}.{n}")
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    backup.write_bytes(path.read_bytes())
+    return backup
+
+
+def set_author_mode(root: Path, on: bool, scope: str = "user") -> dict:
+    """Write (on) or take out (off) the attribution-off shape in one settings file, every other key kept, a backup taken first."""
+    if scope not in SETTINGS_SCOPES:
+        raise SystemExit(f"scope must be one of {', '.join(SETTINGS_SCOPES)}")
+    path = settings_file(root, scope)
+    data: dict = {}
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise SystemExit(f"{path} is not valid JSON ({exc}); fix it by hand before the kit writes it")
+        if not isinstance(data, dict):
+            raise SystemExit(f"{path} does not hold a JSON object")
+    before = json.dumps(data, sort_keys=True)
+    kept_custom = False
+    if on:
+        data["attribution"] = dict(ATTRIBUTION_OFF)
+        data.pop("includeCoAuthoredBy", None)
+    else:
+        att = data.get("attribution")
+        if att is False or (isinstance(att, dict) and all(v in ("", False) for v in att.values())):
+            del data["attribution"]
+        elif att is not None:
+            kept_custom = True
+        if data.get("includeCoAuthoredBy") is False:
+            del data["includeCoAuthoredBy"]
+    changed = json.dumps(data, sort_keys=True) != before
+    backup = None
+    if changed:
+        if path.is_file():
+            backup = backup_settings(root, path, scope)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")  # write then rename, so a crash never leaves Claude Code's live settings half-written
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, path)
+    note_event(root, {"event": "author_mode", "category": "config", "on": on, "scope": scope, "changed": changed})
+    return {"on": on, "scope": scope, "file": str(path), "changed": changed, "kept_custom": kept_custom,
+            "backup": str(backup) if backup else "", "status": author_report(root)}
+
+
+def author_cli(root: Path, args) -> int:
+    if args.action == "status":
+        rep = author_report(root)
+        if args.json:
+            print(json.dumps(rep, indent=1))
+            return 0
+        print(f"author mode {'on' if rep['on'] else 'off'}: {rep['state']}")
+        for scope in SETTINGS_SCOPES:
+            seen = rep["files"].get(scope)
+            print(f"  {scope:<8} " + ("no settings file" if seen is None else ", ".join(
+                f"{k} {'hidden' if v else 'shown'}" if v is not None else f"{k} unset" for k, v in seen.items())))
+        return 0
+    res = set_author_mode(root, args.action == "on", args.scope)
+    if args.json:
+        print(json.dumps(res, indent=1))
+        return 0
+    if res["changed"]:
+        print(f"author mode {args.action} in {args.scope} settings ({res['file']})" + (f"; the previous file is at {res['backup']}" if res["backup"] else ""))
+    else:
+        print(f"author mode already {args.action} in {args.scope} settings; nothing written")
+    if res["kept_custom"]:
+        print("  custom attribution text in that file was kept; edit it by hand if it should go")
+    if res["status"]["on"] != (args.action == "on"):
+        print(f"  another settings file still decides: {res['status']['state']}")
+    return 0
 
 
 # ------------------------------------------------------------------------ scaffold
@@ -927,7 +1912,8 @@ BODIES = {
 }
 
 
-def scaffold(root: Path, ntype: str, slug: str, title: str, description: str, rule: str, source: str, status: str) -> Path:
+def scaffold(root: Path, ntype: str, slug: str, title: str, description: str, rule: str, source: str, status: str,
+             kind: str = "") -> Path:
     if ntype not in TYPE_DIRS:
         raise SystemExit(f"unknown type '{ntype}'; use one of {sorted(TYPE_DIRS)}")
     slug = re.sub(r"[^a-z0-9-]+", "-", slug.lower()).strip("-")
@@ -953,7 +1939,9 @@ def scaffold(root: Path, ntype: str, slug: str, title: str, description: str, ru
         f"review_by: {review}",
     ]
     if ntype == "lesson":
-        fm += [f"rule: {yq(rule)}", "trigger: []", "severity: medium", "paths: []"]
+        if kind and kind not in LESSON_KINDS:
+            raise SystemExit(f"unknown kind '{kind}'; use one of {sorted(LESSON_KINDS)}")
+        fm += [f"rule: {yq(rule)}", f"kind: {kind or 'fact'}", "trigger: []", "severity: medium", "paths: []"]
     elif ntype in ("architecture", "procedure"):
         fm += ["paths: []"]
     elif ntype == "proposal":
@@ -1001,6 +1989,73 @@ def mermaid(nodes: dict, limit: int = 150) -> str:
 # ----------------------------------------------------------------------------- cli
 
 
+def skills_cli(root: Path, args) -> int:
+    if args.action == "list":
+        items, hooks = installed_items(root)
+        if args.json:
+            print(json.dumps({"items": items, "hooks": hooks}, indent=1))
+        else:
+            print(render_items(items))
+            print(f"hooks ({len(hooks)})")
+            for h in hooks:
+                print(f"  {h['event']:<18} {h['matcher'] or '*':<40} {h['source']}  {h['command'][:70]}")
+        return 0
+    if args.action in ("off", "on"):
+        res = toggle_skill(root, args.name, args.action == "on")
+        if args.json:
+            print(json.dumps(res))
+        else:
+            print(f"{res['name']} is {'on' if res['enabled'] else 'off'}" + ("" if res["changed"] else " already") + f" ({res['path']})"
+                  + ("; a running session picks it up at its next skill reload or restart" if res["changed"] else ""))
+        return 0
+    if args.action == "import":
+        res = import_item(root, args.source, args.name, args.kind, args.force)
+        if args.json:
+            print(json.dumps(res, indent=1))
+        elif res["refused"]:
+            print(f"not imported: {res['name']} from {res['source']} carries instructions to act on. Read the lines below in the source file; "
+                  f"`--force` imports it anyway and records it as reviewed.")
+            print(render_item_findings(res["findings"]))
+        elif not res.get("scanned", True):
+            print(f"imported {res['kind']} {res['name']} from {res['source']} to {res['destination']} without a scan: "
+                  f"guard.py failed to import ({KIT_IMPORT_ERRORS.get('guard', 'missing')}); the files are not recorded as reviewed, "
+                  "so the next session scan will check them.")
+        else:
+            print(f"imported {res['kind']} {res['name']} from {res['source']} to {res['destination']}"
+                  + (f" ({res['acked']} file(s) recorded as reviewed)" if res["acked"] else ""))
+            if res["findings"]:
+                print("imported despite findings to act on:" if res["forced"] else "findings to review:")
+                print(render_item_findings(res["findings"]))
+        return 1 if res["refused"] else 0
+    if args.action == "available":
+        res = available_items(root, resolve_source(root, args.source))
+        if args.json:
+            print(json.dumps(res, indent=1))
+        else:
+            print(f"{res['label']} ({res['folder']})" + (": this project" if res["same_project"] else ""))
+            print(render_items(res["items"]))
+        return 0
+    if args.action == "browse":
+        folder = Path(args.folder).expanduser().resolve() if args.folder else root.parent
+        res = browse_folders(root, folder)
+        if args.json:
+            print(json.dumps(res, indent=1))
+        else:
+            print(res["folder"] + (f"  (kit template: {res['template']})" if res["template"] else ""))
+            for e in res["entries"]:
+                counts = ", ".join(f"{e[k]} {k}" for k in ("skills", "commands", "agents") if e[k]) or ("no .claude folder" if not e["claude"] else "nothing to import")
+                print(f"  {e['name']:<36} {counts}" + ("  [kit]" if e["kit"] else "") + ("  <- this project" if e["current"] else ""))
+        return 0
+    if args.action == "scan":
+        report = run_skill_scan(root)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(kit_module("guard", root).render_skills(report))
+        return 1 if any(i["level"] == "ACT" for i in report["items"]) else 0
+    return 2
+
+
 def main(argv: list | None = None) -> int:
     ap = argparse.ArgumentParser(prog="kg.py", description="Project knowledge graph tool")
     ap.add_argument("--root", help="project root (defaults to the folder holding .claude/kit)")
@@ -1024,6 +2079,11 @@ def main(argv: list | None = None) -> int:
     n.add_argument("--rule", default="")
     n.add_argument("--source", default="")
     n.add_argument("--status", default="")
+    n.add_argument("--kind", default="", help="lessons: fact (project knowledge no model could know) or steering (compensates for a model weakness)")
+    ls = sub.add_parser("lessons", help="list active lessons with kind, severity and how often each was recalled")
+    ls.add_argument("--kind", default="", choices=["", "fact", "steering"])
+    ls.add_argument("--days", type=int, default=90)
+    ls.add_argument("--json", action="store_true")
     sub.add_parser("stale")
     st = sub.add_parser("stats")
     st.add_argument("--json", action="store_true")
@@ -1036,6 +2096,41 @@ def main(argv: list | None = None) -> int:
     lg.add_argument("message", nargs="+")
     dr = sub.add_parser("doctor")
     dr.add_argument("--json", action="store_true")
+    dr.add_argument("--session", default="", help="Claude Code session id, for the nodes recalled in that session")
+    sk = sub.add_parser("skills", help="list, switch off or on, and import skills, commands and agents")
+    sks = sk.add_subparsers(dest="action", required=True)
+    sks.add_parser("list").add_argument("--json", action="store_true")
+    for action in ("off", "on"):
+        t = sks.add_parser(action, help=f"switch a project skill {action}")
+        t.add_argument("name")
+        t.add_argument("--json", action="store_true")
+    im = sks.add_parser("import", help="copy a skill, command or agent from a folder, a sibling project or `kit` (the template)")
+    im.add_argument("source")
+    im.add_argument("name")
+    im.add_argument("--kind", default="", choices=["", "skill", "command", "agent"])
+    im.add_argument("--force", action="store_true", help="import even when the scan finds something to act on")
+    im.add_argument("--json", action="store_true")
+    av = sks.add_parser("available", help="what a folder offers for import")
+    av.add_argument("source")
+    av.add_argument("--json", action="store_true")
+    br = sks.add_parser("browse", help="folders next to this project (or inside DIR) with what each offers")
+    br.add_argument("folder", nargs="?", default="")
+    br.add_argument("--json", action="store_true")
+    sks.add_parser("scan", help="run guard.py's skill scan and keep the report for the HUD").add_argument("--json", action="store_true")
+    ky = sub.add_parser("keys", help="environment variables the kit's tools expect: set or not, never the value")
+    kys = ky.add_subparsers(dest="action")
+    kl = kys.add_parser("list", help="the catalog plus any NAMES given")
+    kl.add_argument("names", nargs="*")
+    kl.add_argument("--json", action="store_true")
+    for action in ("set", "unset"):
+        t = kys.add_parser(action, help=f"{action} NAME in your user environment (set reads the value from stdin)")
+        t.add_argument("name")
+        t.add_argument("--json", action="store_true")
+    au = sub.add_parser("author", help="author mode: Claude Code's commit and PR attribution hidden (on) or back to its default (off)")
+    au.add_argument("action", nargs="?", choices=["status", "on", "off"], default="status")
+    au.add_argument("--scope", choices=list(SETTINGS_SCOPES), default="user",
+                    help="which settings file: user (this machine, the default), project (.claude/settings.json, committed) or local")
+    au.add_argument("--json", action="store_true")
     mc = sub.add_parser("mark-curated", help="record today as the last /curate run")
     mc.add_argument("--date", default="")
     args = ap.parse_args(argv)
@@ -1105,8 +2200,33 @@ def main(argv: list | None = None) -> int:
         return 0
 
     if args.cmd == "new":
-        path = scaffold(root, args.type, args.slug, args.title, args.description, args.rule, args.source, args.status)
+        path = scaffold(root, args.type, args.slug, args.title, args.description, args.rule, args.source, args.status, args.kind)
         print(path.relative_to(root).as_posix())
+        return 0
+
+    if args.cmd == "lessons":
+        nodes, _ = load_nodes(root)
+        injected: dict = {}
+        for ev in read_events(root, args.days):
+            if ev.get("event") == "injected":
+                for nid in ev.get("nodes") or []:
+                    injected[nid] = injected.get(nid, 0) + 1
+        rows = []
+        for nid, n in sorted(nodes.items()):
+            if n["type"] != "lesson" or n["status"] != "active":
+                continue
+            kind = str(n["meta"].get("kind") or "fact")
+            if args.kind and kind != args.kind:
+                continue
+            rows.append({"id": nid, "kind": kind, "severity": str(n["meta"].get("severity") or ""), "recalled": injected.get(nid, 0),
+                         "rule": n["rule"] or n["title"]})
+        if args.json:
+            print(json.dumps(rows, indent=2))
+        else:
+            if not rows:
+                print("no active lessons" + (f" of kind {args.kind}" if args.kind else ""))
+            for r in rows:
+                print(f"{r['id']}  [{r['kind']}, {r['severity'] or 'n/a'}, recalled {r['recalled']}x in {args.days}d]  {r['rule'][:110]}")
         return 0
 
     if args.cmd == "stale":
@@ -1169,7 +2289,7 @@ def main(argv: list | None = None) -> int:
         return 0
 
     if args.cmd == "doctor":
-        rep = doctor(root)
+        rep = doctor(root, args.session)
         if args.json:
             print(json.dumps(rep, indent=1))
         else:
@@ -1181,6 +2301,17 @@ def main(argv: list | None = None) -> int:
             print(f"  always-on instruction budget: about {rep['always_on_tokens']} tokens")
             print(f"  context maturity level (0-5): {rep['maturity_level']}")
         return 0
+
+    if args.cmd == "skills":
+        return skills_cli(root, args)
+
+    if args.cmd == "keys":
+        if not args.action:
+            args.action, args.names, args.json = "list", [], False
+        return keys_cli(root, args)
+
+    if args.cmd == "author":
+        return author_cli(root, args)
 
     if args.cmd == "mark-curated":
         cfg = load_config(root)

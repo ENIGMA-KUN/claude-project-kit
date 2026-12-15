@@ -123,6 +123,7 @@ Fix every validation error before moving on.
    Judge: <command that exits 0 when the result is right, run in a clean worktree after the agent>
    Expect: <regex that must match the agent's final message>
    Files: <glob that must exist afterwards>
+   Lesson: <lessons/<slug>, when the probe speaks for one lesson>
    ```
 
    `Judge`, `Expect` and `Files` are each optional, but a probe with none of them can only be judged by hand. Good graders: the project's own test for the convention (`pytest tests/test_imports.py`), a grep that fails on the wrong pattern (`sh -c "! grep -rn 'pip install' ."`), a file the task must create. These canaries are the regression gate for every later change to CLAUDE.md, rules, skills and hooks (`python .claude/kit/guard.py canary run`, then `compare`; constitution C17), so write them from the mistakes the user named in Step 2.

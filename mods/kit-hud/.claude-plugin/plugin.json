@@ -1,0 +1,8 @@
+{
+  "name": "kit-hud",
+  "version": "0.1.0",
+  "description": "Live heads-up display for Claude Project Kit: the five layers with their on/off state, installed and importable skills, commands, agents and hooks, with skill toggles and a project picker.",
+  "author": { "name": "ENIGMA-KUN", "url": "https://github.com/ENIGMA-KUN" },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}

@@ -43,6 +43,14 @@ Present the feed with AskUserQuestion (multi-select): which items to save now. T
 - Unselected items: drop them. Do not store them as candidates unless the user asks.
 - Stale findings: create a proposal to supersede or archive the stale node or line.
 
+## 4b. Skillify: a job that came back
+
+A multi-step job the user asks for again (a release, a data refresh, a report, a migration pattern, a review with house rules) is worth more as a skill than as a pile of lessons, but only once it has come back: in the one measurement there is (206 Codex CLI sessions from 13 developers, arXiv 2608.10319), skills written from a single session gained 2.4 points, not significant, while skills built from six or more relevant sessions gained about 10. So:
+
+- First time: file a `procedure` node (status `candidate`) holding the steps in the order that worked, the commands, the done-check, and the user's corrections.
+- When the session's job matches an existing procedure node (`python .claude/kit/kg.py query "<job words>" --type procedure`), or the user says it recurs, offer once to draft `.claude/skills/<name>/SKILL.md` from the node and this session. Use `skill-creator` if it is installed. Each rule in the skill ends with a short note of the correction or turn it came from, so `/audit` and `/skill-doctor` can prune rules that never fire. The first sentence of `description` says when to use it. `disable-model-invocation: true` when the job has side effects.
+- The skill is always-on context: file it as a proposal with `control: skill` for `/curate`, or the user applies it now. Either way it is covered by the regression gate (constitution C17): add a canary whose `Prompt:` starts with `/<name> <args>` and whose grader is checkable in a clean worktree (`Files:` on what the job produces, `Judge:` on a test or a grep). A job with side effects gets a dry-run argument and a canary of the dry run, or a `Pass:`-only manual probe. Then `python .claude/kit/guard.py canary run` and `canary compare`: the existing probes must not regress and the new one must pass.
+
 ## 5. Close
 
 ```

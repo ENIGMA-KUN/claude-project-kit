@@ -9,6 +9,7 @@ source: "correction, session 2026-11-18"
 created: 2026-11-18
 updated: 2026-11-18
 review_by: 2027-02-16
+kind: fact
 rule: "Run uv add / uv run; never pip install."
 trigger: [pip install, ModuleNotFoundError, site-packages, requirements.txt]
 severity: medium

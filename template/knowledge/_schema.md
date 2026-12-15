@@ -33,6 +33,7 @@ created: 2026-11-21
 updated: 2026-11-21
 review_by: 2027-02-19             # after this date the node shows as stale
 rule: "Run uv sync and uv run; never call pip directly."   # lessons only
+kind: fact                        # lessons: fact (project knowledge no model could know) | steering (compensates for a model weakness; re-checked when the model changes)
 trigger: [pip install, ModuleNotFoundError, site-packages]  # lessons: text seen when it recurs
 severity: medium                  # lessons: low | medium | high | critical
 paths: [pyproject.toml, "src/**"] # files this node is about; used for drift detection

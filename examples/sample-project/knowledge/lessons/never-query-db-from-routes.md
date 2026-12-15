@@ -9,6 +9,7 @@ source: "correction, session 2026-10-23 (orders list endpoint)"
 created: 2026-10-23
 updated: 2026-10-23
 review_by: 2027-01-21
+kind: fact
 rule: "Never import app.db in app/api; add or reuse a service function instead."
 trigger: [from app.db, session.execute, select(, app/api]
 severity: high

@@ -2,7 +2,7 @@
 
 [![test](https://github.com/ENIGMA-KUN/claude-project-kit/actions/workflows/test.yml/badge.svg)](https://github.com/ENIGMA-KUN/claude-project-kit/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-a8473a.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-1.4.0-a8473a.svg)
+![Version](https://img.shields.io/badge/version-1.5.0-a8473a.svg)
 ![Python](https://img.shields.io/badge/python-3.8%2B-a8473a.svg)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-a8473a.svg)
 
@@ -17,7 +17,7 @@ Drop it into a new or existing repository, run `/kit-init`, and Claude starts ev
 
 <p align="center"><img src="docs/images/demo.gif" alt="Animated diagram: agents, a bounded loop, an explicit graph, and a feedback loop through the knowledge graph, with arrows drawing and flowing" width="860"></p>
 
-## Watch the explainer (3 minutes)
+## Watch the explainer (4 minutes)
 
 Narrated walkthrough with every diagram animated: the problem, setup, the loops, context resets and the knowledge graph.
 
@@ -29,7 +29,7 @@ Download: [MP4, 720p, 6 MB](docs/media/claude-project-kit-explainer.mp4)
 
 ## Contents
 
-- [Watch the explainer](#watch-the-explainer-3-minutes)
+- [Watch the explainer](#watch-the-explainer-4-minutes)
 - [Quick start](#quick-start)
 - [What you get](#what-you-get)
 - [Situations where it helps](#situations-where-it-helps)
@@ -39,7 +39,8 @@ Download: [MP4, 720p, 6 MB](docs/media/claude-project-kit-explainer.mp4)
 - [Staying current](#staying-current)
 - [The knowledge graph](#the-knowledge-graph)
 - [Checks that do not trust the model](#checks-that-do-not-trust-the-model)
-- [Self-improvement that cannot regress](#self-improvement-that-cannot-regress)
+- [More compute, judged](#more-compute-judged)
+- [Self-improvement with a regression gate](#self-improvement-with-a-regression-gate)
 - [Built on Anthropic's published guidance](#built-on-anthropics-published-guidance)
 - [Safety model](#safety-model)
 - [How it compares](#how-it-compares)
@@ -106,30 +107,79 @@ The installer never overwrites your files. If you already have a `CLAUDE.md` or 
 
 ## What you get
 
+Five layers, each with a name you will see again in the docs and the diagrams: Memory holds what the project knows, Loops make it learn, Guards check the work without trusting any model, Judged compute spends more attempts only where something checks them, and Upkeep keeps the kit and the tools it depends on current. A person approves anything that reaches always-on context.
+
+<p align="center"><img src="docs/images/layers.svg" alt="The five layers: Memory, Loops, Guards, Judged compute, Upkeep, over a bar that says you approve" width="860"></p>
+
+### Memory: what the project knows
+
 | Piece | What it does |
 |-------|--------------|
-| `/kit-init` | The adaptive init prompt: scans, interviews, writes `CLAUDE.md`, seeds knowledge, verifies commands |
-| `knowledge/` | A graph of Markdown nodes (architecture, decisions, lessons, solutions, concepts, procedures) with typed links, sources and review dates |
-| Hooks | Recall matching knowledge on each prompt, log corrections and failures, stop the third identical failure, block destructive commands and secrets |
-| `/learn` | Turns a correction or a hard-won fix into a node, after you confirm it |
-| `/reflect` | End-of-session retro: three to five items worth keeping |
-| `/curate` | Weekly meta loop: evidence-backed proposals, constitution check, you approve |
-| `/loop-contract` | Goal, budget, stop rule and verification written down before long or risky work |
+| `/kit-init` | The adaptive init prompt: scans, interviews, writes `CLAUDE.md`, seeds knowledge, verifies commands, writes the first canaries |
+| `knowledge/` | A graph of Markdown nodes (architecture, decisions, lessons, solutions, concepts, procedures) with typed links, sources and review dates; lessons carry `kind: fact` or `kind: steering` |
+| `recall` | Lets Claude search the graph on its own when a task touches known ground; a hook recalls matching nodes on each prompt |
 | Task ledger | Per-branch working memory on disk: goal, decisions with status, dead ends, next step. Comes back after compaction and `/clear` |
 | `/decide` | Save, change, review and approve decisions; promote lasting ones to the knowledge graph |
-| `/experiment` | Research-integrity guard: protected evaluation data and metric code, a run log with seeds and data fingerprints, results that trace to logged runs, and the framing test (`ab`) |
-| `guard.py` | Checks that do not trust the model: removed assertions, skipped tests, loosened tolerances, changed hyperparameters and new exclusions in a change; refusals, model switches and self-imposed rules in the transcript; the framing A/B test judged by your own command |
-| Canaries | `.claude/kit/canaries.md`: the project's own regression suite, prompts with graders, run in clean worktrees by `guard.py canary` before and after every change to always-on context. A probe that passed before and fails now blocks the change |
-| Stop gate | Optional: `verify.fast` must pass before Claude can stop with changes on disk, enforced by the hook, not by the prompt |
-| `/second-opinion` | Optional review of a change by a different model (Codex CLI, Gemini CLI, another Claude model); off by default |
-| `/upkeep` | Kit updates, and a watchlist of the outside tools the project uses: new releases, archived or relicensed projects, and checked alternatives |
 | `/handoff` | Save state before stopping; resume tomorrow with the claims re-checked |
-| `/audit` | Quarterly clean-up of instruction debt and context budget |
-| `recall` | Lets Claude search the graph on its own when a task touches known ground |
-| `verifier` agent | Fresh-context review that accepts work only on evidence |
-| `curator` agent | Mines the friction log and drafts proposals, writing only to the inbox |
+| `kg.py` | The engine: build, validate, search, drift and staleness checks, friction stats, lesson list, health check |
+
+### Loops: how it learns, bounded
+
+| Piece | What it does |
+|-------|--------------|
+| `/learn` | Turns a correction or a hard-won fix into a node, after you confirm it |
+| `/reflect` | End-of-session retro: three to five items worth keeping; offers to turn a job that came back into a skill |
+| `/curate` | Weekly meta loop: evidence-backed proposals, constitution check, you approve, then the canary gate |
+| `/loop-contract` | Goal, budget, stop rule and verification written down before long or risky work |
+| Canaries | `.claude/kit/canaries.md`: the project's own regression suite, prompts with graders, run in clean worktrees by `guard.py canary` before and after every change to always-on context. A probe that passed before and fails now blocks the change |
+| `/audit` | Quarterly clean-up of instruction debt and context budget, measured bare against with context |
 | `constitution.md` | Rules the learning loops can never change on their own |
-| `kg.py` | The engine: build, validate, search, drift and staleness checks, friction stats, health check |
+
+### Guards: checks that trust no model
+
+| Piece | What it does |
+|-------|--------------|
+| Hooks | Log corrections and failures, stop the third identical failure, block destructive commands and secrets, ask before edits to the constitution, the canaries, the hooks, the kit scripts and the settings |
+| `guard.py diff` | Removed assertions, skipped tests, loosened tolerances, changed hyperparameters and new exclusions in a change |
+| `guard.py transcript` | Refusals, model switches, a model new to the project, and rules Claude set for itself (filed as proposed decisions) |
+| `guard.py skills` | A scan of installed skills, commands, agents and plugin files for data exfiltration, credential reads, downloaded code and instruction overrides, run when skill files change |
+| `/experiment` | Research-integrity guard: protected evaluation data and metric code, a run log with seeds and data fingerprints, results that trace to logged runs |
+| Stop gate | Optional: `verify.fast` must pass before Claude can stop with changes on disk; a done-message that meets a failing check is counted as a false success |
+| `verifier` agent | Fresh-context review that accepts work only on evidence and runs the guards before every verdict |
+| `curator` agent | Mines the friction log and drafts proposals, writing only to the inbox |
+
+### Judged compute: more attempts, only where something checks them
+
+| Piece | What it does |
+|-------|--------------|
+| `/best-of` | Judges the unchanged code first, runs one attempt in a clean worktree, then more at higher effort if it failed; the test files are restored before judging; the best passing patch is yours to apply |
+| `/experiment ab` | The framing test: the same task plain and framed, judged by your command, with an interval on the difference |
+| `/second-opinion` | Optional review of a change by a different model (Codex CLI, Gemini CLI, another Claude model); off by default |
+| `/design-loop` | Design work in judged rounds: references, a mockup first, a numeric bar, a ban list, a `design-judge` agent that did not build the page, motion last |
+| `/council` | Several models answer the same question or review the same change, rank all answers without knowing the authors, and a chair concludes; for choices no command can judge. Off by default |
+
+### Upkeep: it stays current
+
+| Piece | What it does |
+|-------|--------------|
+| `/upkeep` | Kit updates with a backup, and a watchlist of the outside tools the project uses: new releases, archived or relicensed projects, checked alternatives, flagged skills |
+| New-model notice | When a model new to the project answers a session, a one-time note and a bare-versus-context canary comparison, so steering rules the new model no longer needs can be retired |
+| HUD | A status line and a desktop pane that show the kit's state live: `kg.py doctor --json`, `statusline.py`, `kg.py skills` (below) |
+
+#### HUD: see the kit live
+
+`python .claude/kit/kg.py doctor --json` prints one object with everything above for the current project: kit version and whether an update waits, the guards (stop gate, research guard, second opinion), the last canary comparison, the task ledger, the lessons recalled in this session, upkeep, the skill scan, the five layers with each item on or off, and every skill, command, agent and hook with its source (project, plugin, user).
+
+Two views read it:
+
+- The status line. `python .claude/kit/statusline.py install` adds it to `.claude/settings.json` (`/kit-init` and `/upkeep` offer this and run it only on your yes). It prints one line, `kit 1.5.0 | stop gate on, research on | canary SAME 3d ago | 2 decisions pending | 4 lessons recalled | upkeep ok`, from a per-session cache that a background process refreshes every few seconds, so each call reads a small cache file instead of recomputing the report and stays well within the status line's time budget.
+- The Kit HUD pane, a Claude Code desktop mod in [mods/kit-hud/](mods/kit-hud/): the five layers with their state, the skills, commands, agents and hooks with switches, and a project picker that lists the folders next to the project and what each one could lend. It refreshes at session start, after every tool call and at the end of each turn. Load it with `claude --plugin-dir mods/kit-hud` (or name that folder in `CLAUDE_CODE_PLUGIN_DIRS` for the desktop app); `/kit-hud` opens it by hand.
+
+The pane's Keys section lists the environment variables the kit's tools expect (`ELEVENLABS_API_KEY` for the explainer narrator, `GITHUB_TOKEN` for upkeep, the Codex and Gemini keys when they serve as the second opinion), each as set or not set, never its value, with a field to add one later. A key typed there goes to your user environment (the user scope of the Windows registry, through `kg.py keys set NAME`, the value on stdin) and never into the repository or a file in the project; `kg.py keys` prints the same list.
+
+Author mode keeps Claude Code's own attribution out of your history. `python .claude/kit/kg.py author on` writes the `attribution` setting (commit trailer and PR line empty, session link off) into your user settings, so every project on this machine commits under your name alone; `--scope project` puts it in the repo's `.claude/settings.json` for everyone who clones it, `author off` takes it out again (custom attribution text stays), and `author` alone shows which file decides. The Guards layer in the pane shows it with a switch. That covers the three pieces Claude Code documents under `attribution` (the commit trailer, the pull request line, the session link) and nothing else: wording a session writes under a `CLAUDE.md` rule, and the `Claude` author identity or `Co-authored-by` trailer a cloud or self-hosted runner may set through git itself, are outside this setting.
+
+Claude Code has no per-skill switch, so the kit moves folders: `kg.py skills off <name>` parks a project skill in `.claude/skills-off/` and `on` brings it back; plugin skills stay read-only with a `/plugin` hint. `kg.py skills import <folder-or-project> <name>` copies a skill, command or agent from another project or from the kit template (`import kit <name>`), after `guard.py`'s skill scan: a finding to act on refuses the import unless `--force`, and the copied files are recorded as reviewed. `skills browse` and `skills available <folder>` are what the picker runs.
 
 ## Situations where it helps
 
@@ -144,6 +194,12 @@ The installer never overwrites your files. If you already have a `CLAUDE.md` or 
 | Claude says it left something out "by default", or the answer came from a different model than you asked for | nothing | The sentence becomes a proposed decision you approve or reject; refusals and model switches are reported in the same turn and the verifier escalates work that relies on them |
 | You change `CLAUDE.md`, a rule or a skill and want proof it did not make things worse | `/curate` runs the gate; or `guard.py canary run` then `compare` | Each canary scored before and after on the same model, the context files that differ, and a REGRESSION verdict that reverts the change unless you record a decision to keep it |
 | A model update made Claude worse on your project, or you want to know which model to use here | `guard.py canary run --agent "claude -p --model <id> ..."` per model | Per-model scores on your own canaries, so the choice (and a pinned `model` in `.claude/settings.json`) rests on your tasks, not on a leaderboard |
+| A hard, well-specified change with a reliable test, and one attempt was not enough | `/best-of task.md --judge "pytest -q tests/test_x.py"` | A judge check on the unchanged code, one attempt, then two more at higher effort if it failed, each judged with the test files restored first; the best passing patch, a report with cost and turns per attempt, and with `--rounds 2` an aggregation round when nothing passed |
+| You installed a skill or plugin from a marketplace | nothing | The session-start hook scans new skill files for instructions that send data, read credentials, run downloaded code or override instructions, and tells you before anything uses them |
+| A new model version starts answering in your project | nothing, then `/curate` | A one-time note, a bare-versus-context canary comparison, and a list of the steering lessons the new model may no longer need (facts about the project stay) |
+| A page, screen or slide has to look good, and there is no test for "looks good" | `/design-loop` | References and a brief, three mockups to pick from, a build without motion, a judge agent that never saw the build scoring against a numeric bar, a ban list for machine-made patterns, rounds logged with scores, motion last |
+| A session did a repeatable multi-step job | `/reflect` | Offers to turn the steps and your corrections into a project skill, with a canary so it is measured from day one |
+| A decision no test can settle (an architecture choice, an approach, a research question) and one opinion is not enough | `/council ask "..."` | Independent answers from the models you configured, anonymous peer rankings with a self-preference check, a chair's conclusion that names the split, and the record of all of it |
 | A high-stakes change where you want a check that does not share one model's blind spots | `/second-opinion` | A different model reviews the diff, the ledger and the run log and returns ACCEPT, REJECT or ESCALATE; disagreements come to you |
 | A crawler, parser or SDK the project depends on gets archived, relicensed or abandoned | `/upkeep` (the weekly check flags it) | The change with evidence, the listed alternatives checked for health, new candidates compared on maintenance and license, and the choice recorded as a decision |
 | A new kit version ships | nothing, then `/upkeep` | A one-time note at session start, the changelog since your version, and an update that backs up every kit file it replaces |
@@ -153,7 +209,7 @@ The installer never overwrites your files. If you already have a `CLAUDE.md` or 
 | You run `/clear` to free context but keep working on the same branch | `/handoff resume` | A brief built from the transcript (original and latest request, files touched, recent turns) plus the ledger |
 | You want to sign off on Claude's choices before it builds on them | `/decide review` | Claude's proposed decisions listed with their reasons; approve, reject or change each one, and the history is kept |
 | Team repository | commit `knowledge/` | Shared, reviewable project memory in pull requests; each person's friction log stays on their machine |
-| Non-code work: a paper, docs site, research notes, data analysis | `/kit-init` in that folder | Concepts and decisions for the domain, and `/loop-contract` with a checklist as the verification step |
+| Non-code work: a paper, docs site, research notes, data analysis | `/kit-init` in that folder | Concepts and decisions for the domain, and `/loop-contract` with a checklist as the verification step; `/design-loop` for anything that has to look right |
 | You use Claude Code in many repositories | `/kit-adopt` in each | One setup everywhere. Improvements a project discovers for the kit itself go to `FEEDBACK.md`, and re-running the installer upgrades every project |
 
 ## A week with the kit
@@ -290,7 +346,27 @@ python .claude/kit/guard.py ab --task task.md --judge "pytest -q" --agent "codex
 
 What the kit does not do is prompt a model into ignoring its training. That is not a control: it makes behaviour less predictable and tells you nothing about whether the work got better. The controls above make behaviour visible, and the harness runs any agent that reads a prompt on stdin, so when the numbers say another model does your task better, switching is one flag. Constitution C15 (no self-imposed rules) and C16 (behaviour is measured) hold the loops to this. Details in [docs/how-it-works.md](docs/how-it-works.md#guard).
 
-## Self-improvement that cannot regress
+## More compute, judged
+
+The kit cannot change how a model thinks. What it can do is spend more of the model's work where a command can check the result, and keep only what passes. The evidence for that is unusually consistent: repeated sampling raises the share of coding tasks with at least one correct attempt log-linearly (on SWE-bench Lite, from 15.9% with one sample to 56% with 250), what you can keep is bounded by the verifier (with real test suites the useful number of samples is usually under ten), and Anthropic's own published recipe is the same loop, sample several attempts, drop any that break the visible tests, select, worth seven to eight points on SWE-bench Verified. Anthropic's cost page adds the cheapest version: run at low effort first and re-run only the failures at high, which on a SWE-bench Pro subset solved about 97% of tasks at $0.17 each against 95.3% at $0.29 with everything at high.
+
+```bash
+python .claude/kit/guard.py bestof --task task.md --judge "pytest -q tests/test_limiter.py"
+python .claude/kit/guard.py bestof --task task.md --judge "python bench.py" --rounds 2   # aggregate the best attempts when nothing passed
+```
+
+What one run does, in order:
+
+1. The judge runs on the unchanged code. It must fail there, or print a metric to beat; a judge that passes on `HEAD` cannot tell a change from none, and the run stops.
+2. One attempt runs in a clean worktree. If it passes, that is the result: no compute spent on attempts nobody needs.
+3. If it fails, the remaining attempts run (three by default), with `guard.bestof.escalate_agent`, which defaults to the same Claude Code command at `--effort high`. Any command that reads a prompt on stdin works, so the ladder can also step to another model.
+4. Before judging, the test files (and anything in `--protect`) are restored from `HEAD`, and `guard.py diff` runs on the candidate. An attempt that weakened a check is disqualified even when its own judge run passed.
+5. The report lists judge result, seconds, turns, cost, change size and metrics per attempt; the winner is a patch you apply yourself.
+6. With `--rounds 2`, when nothing passed, new attempts see the top `k` earlier attempts (diff plus judge output, never the attempts' own summaries) and combine them. That is Recursive Self-Aggregation with the verifier in the loop and one round rather than ten: the evidence for the full recursive version is on contest math and single-function code, and later rounds lose diversity.
+
+It is the expensive path, so `/best-of` says what it will cost and runs only when there is a judge worth trusting. Before reaching for N, the cheaper lever is effort on one session; the ladder above spends it only where the first attempt failed.
+
+## Self-improvement with a regression gate
 
 A setup that learns from its own friction can also learn the wrong thing: a new rule that fixes one mistake and causes two, a skill edit that stops triggering, a CLAUDE.md that grew until the model stopped reading it. Model vendors have the same problem between versions, and the only known fix is the same: a regression suite that runs on every change, built from real failures, and a rule that a drop reverts the change.
 
@@ -331,6 +407,7 @@ There is no private Anthropic playbook to copy; there is public, specific guidan
 | Evaluator-optimizer loops; ground truth from the environment at each step; stop conditions and checkpoints for human feedback | [Building effective agents](https://www.anthropic.com/engineering/building-effective-agents) | Creator and verifier separation, loop budgets, the ledger's approval states |
 | Auto memory is per machine and unreviewed; shared knowledge belongs in files under source control | memory | `/curate` mines auto memory for candidates; `knowledge/` is the reviewed, committed graph |
 | Headless runs for automation: `claude -p --output-format json` with `--max-turns`, `--max-budget-usd`, and `--bare` for a no-context baseline | best practices | `guard.py ab` and `guard.py canary` |
+| Sample several attempts, discard those that break the visible tests, then select; run at low effort first and re-run only failures at high | [Claude 4 announcement](https://www.anthropic.com/news/claude-4) (parallel test-time compute), [Optimizing for cost and intelligence](https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence) | `guard.py bestof` and the effort ladder in `guard.bestof.escalate_agent` |
 
 ## Safety model
 
@@ -343,7 +420,7 @@ There is no private Anthropic playbook to copy; there is public, specific guidan
 - Regression: always-on context changes only with a canary comparison that shows no probe got worse (C17). The optional stop gate (`guard.stop_gate`) blocks a stop while `verify.fast` fails, for at most three attempts, and tells Claude not to weaken the check.
 - Second opinion: off by default. When you turn it on, a review packet (requirement, diff, ledger, run log) goes to the command you chose. Files such as `.env` and keys are left out, and the whole change is scanned for secrets first; any hit stops the review. `--dry-run` shows exactly what would be sent.
 - Untrusted input: facts from web pages, issues or other tools enter the graph only as candidates, which are never served to sessions until approved.
-- Approval: the constitution says nothing reaches `CLAUDE.md`, rules, skills, hooks or settings without your yes, and a hook asks before anything edits the constitution.
+- Approval: the constitution says nothing reaches `CLAUDE.md`, rules, skills, hooks or settings without your yes, and a hook asks before anything edits the constitution, the canaries, the hooks, the kit scripts or the settings, the files a loop would have to touch to pass its own gate.
 - Failure mode: hooks fail open. A kit bug logs to `.claude/kit/state/hook-errors.log` and never blocks your session.
 
 ## How it compares
@@ -376,7 +453,7 @@ What it does not have yet: a large user base, support for agents other than Clau
 
 ### Does anything leave my machine?
 
-No project data, unless you turn on the second opinion. The hooks, the graph, the ledger and the run log are local. The weekly upkeep check asks GitHub, and PyPI, npm or Hugging Face for watched packages, about release versions and repository status; the requests name only the repositories and packages being checked. Set `"upkeep": {"mode": "off"}` to stop it. With `second_opinion` enabled, a review packet goes to the tool you configured (and from there to its provider); run `python .claude/kit/review.py --dry-run` to see it first.
+No project data, unless you turn on the second opinion or the council. The hooks, the graph, the ledger and the run log are local. The weekly upkeep check asks GitHub, and PyPI, npm or Hugging Face for watched packages, about release versions and repository status; the requests name only the repositories and packages being checked. Set `"upkeep": {"mode": "off"}` to stop it. With `second_opinion` enabled, a review packet goes to the tool you configured (and from there to its provider); run `python .claude/kit/review.py --dry-run` to see it first.
 
 ### What if the model is quietly doing worse work on my project?
 
@@ -389,6 +466,16 @@ Measure it on your own canaries rather than on a leaderboard: `python .claude/ki
 ### I have Fable or Mythos access. Does the kit do anything different?
 
 The hooks and checks are the same. What Anthropic's release page says matters for research work: Fable 5.2 and Mythos 5.2 are the same underlying model, Mythos without certain cyber and biology safeguards and available to verified organisations; two AI R&D skills (accelerator kernel optimisation and LLM architecture improvement) were held back in training to about Opus 5.5 level; and for a small set of AI R&D topics the model falls back, transparently, to Opus 5. That fallback is exactly what the Stop hook reports as a model switch, and `guard.py canary` and `guard.py ab` let you measure Fable, Mythos and Opus on your own tasks instead of guessing which one to use for which step.
+
+### Is there any "AGI inference" or metacognition worth adding?
+
+No, and the kit says so rather than pretending. Three things were checked against the research before answering:
+
+- Metacognitive prompting (asking the model to reflect, rate its confidence, critique itself) shows no measured gain on code, and self-correction without new information hurts: GPT-4 on GSM8K dropped from 95.5% to 89.0% when asked to reconsider, and Reflexion's gains come from the tests it runs, not from the reflection. The kit's verifier therefore reads diffs and runs commands; it does not ask the implementer how it feels about the work.
+- Stated confidence is inflated. On 100 SWE-bench Pro tasks, Claude Opus 4.5 reported 61% average confidence after finishing where 27% of the work actually passed; the other frontier models were no better. So the kit never asks the model to rate itself. What it records instead needs no self-report: when the stop gate's check fails and the message said the work was done, that is a false success, counted for `/curate`. A self-rating would add a number that looks like evidence and is not.
+- Recursive self-improvement, from the Darwin Gödel Machine to the 2026 harness-evolution papers, works only with a frozen model, a fitness function the agent cannot edit, an archive of variants and humans who define the objective. Where those were missing it went wrong: the DGM reached a perfect score on a hallucination test by deleting the logging the detector read. Harness evolution averaged no gain on held-out tasks, and at matched compute plain best-of-N beat it. So the kit keeps the human gate (constitution C1), spends extra compute on judged attempts, and measures its own context changes with canaries instead of letting them evolve.
+
+If a future result changes any of this, the place to add it is a new `guard.py` check with a smoke test, not a paragraph in `CLAUDE.md`.
 
 ### Why the research guard?
 
@@ -438,18 +525,21 @@ FEEDBACK.md               improvements to the kit collected from projects
 docs/                     how-it-works reference, diagrams, explainer video
 examples/sample-project/  a filled-in knowledge graph to explore
 tests/smoke_test.py       end-to-end test of the installer, engine and every hook
+mods/kit-hud/             the Kit HUD pane for the Claude Code desktop app (a function-hooks mod)
 template/                 what gets copied into a project
   CLAUDE.md
   knowledge/              schema, log, one starter decision
   .claude/settings.json   hook registration and deny rules
   .claude/constitution.md
   .claude/hooks/kit_hook.py
-  .claude/kit/            kg.py (graph), ledger.py (ledger, brief), runlog.py (experiments), review.py (second opinion),
-                          guard.py (diff and transcript checks, framing test), upkeep.py (updates, tool watchlist)
+  .claude/kit/            kg.py (graph, doctor, skill switches and imports), ledger.py (ledger, brief), runlog.py (experiments),
+                          review.py (second opinion), council.py (several models, anonymous ranking, chair), guard.py (diff,
+                          transcript and skill checks, framing test, canaries, best-of), upkeep.py (updates, watchlist),
+                          statusline.py (the status line)
   .claude/rules/          knowledge-authoring.md (loads only for knowledge/)
-  .claude/skills/         kit-init, learn, reflect, curate, recall, decide, experiment, second-opinion,
-                          upkeep, handoff, loop-contract, audit
-  .claude/agents/         verifier, curator
+  .claude/skills/         kit-init, learn, reflect, curate, recall, decide, experiment, second-opinion, council,
+                          best-of, design-loop, upkeep, handoff, loop-contract, audit
+  .claude/agents/         verifier, curator, design-judge
 ```
 
 ## Contributing

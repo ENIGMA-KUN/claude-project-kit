@@ -25,6 +25,8 @@ python .claude/kit/kg.py stale
 python .claude/kit/kg.py doctor
 ```
 
+`false_success` events in the signals (the stop gate failed while the message said the work was done) are evidence about the reports, not the code: a cluster of them is a reason to propose a stronger check before "done" (a test in `verify.fast`, the stop gate, the verifier), not a reason to add prose about being careful.
+
 plus every `knowledge/_inbox/*.md` with `status: proposed`.
 
 Also read Claude Code's own auto memory for this project, if it exists: `~/.claude/projects/<project folder, non-alphanumerics replaced by ->/memory/MEMORY.md` and its topic files. Those notes are per machine and unreviewed. A fact there that the whole team should have (a convention, a gotcha, a decision with its reason) becomes a proposal for a knowledge node with `source: auto memory, <date>` and `status: candidate`; nothing is copied without the user's yes (constitution C8).
@@ -49,6 +51,8 @@ If a proposal has `times_proposed` of 3 or more, it must be decided today: accep
 Use AskUserQuestion, at most four questions per call, one proposal per question, most impactful first. Each question states: the change in one line, the evidence in one line, the control level, and the target file. Options: "Apply", "Apply as candidate only" (knowledge nodes), "Reject", "Defer".
 
 Also present, as one multi-select question, ejection candidates from the agent's report: active lessons never injected in the window with no recurrences, nodes stale past review, rules that no session touched. Options per item: keep (bump `review_by`), update, archive.
+
+When the signals show a `model_new` event in the window (a model that had not answered in this project before), add the hobbling check: `python .claude/kit/kg.py lessons --kind steering` lists the lessons that compensate for a model weakness, and `python .claude/kit/guard.py canary compare --before <bare set> --after <normal set>` (after `canary run --bare` and `canary run` on the new model) shows what the context buys per probe. A steering lesson whose canary passes bare as well as with context is dead weight for this model: propose archiving it (C9, archive, never delete). The bar before proposing: the probe passed bare in two bare sets on the same model id, or in at least five bare runs, and the compare shows no WORSE verdict on it; the proposal says the canary stays in `canaries.md` and the lesson can be reactivated. A `Lesson:` line in the canary ties the probe to the lesson, so `canary list` shows which probe speaks for which rule. `fact` lessons are not candidates on a model change; the model did not learn the project's facts by getting smarter.
 
 ## 5. Apply accepted changes
 

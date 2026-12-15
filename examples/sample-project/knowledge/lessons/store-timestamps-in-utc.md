@@ -9,6 +9,7 @@ source: "debugging session 2026-11-02"
 created: 2026-11-02
 updated: 2026-11-02
 review_by: 2027-01-31
+kind: fact
 rule: "Use datetime.now(timezone.utc) and timestamptz columns; never naive datetimes."
 trigger: [datetime.now(), utcnow, naive datetime, timezone, DST, flaky]
 severity: high

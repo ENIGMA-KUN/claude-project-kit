@@ -88,7 +88,7 @@
           {
             "type": "command",
             "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/kit_hook.py\" stop",
-            "timeout": 10
+            "timeout": 240
           },
           {
             "type": "command",

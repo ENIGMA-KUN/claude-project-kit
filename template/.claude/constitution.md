@@ -32,7 +32,7 @@ Each invariant has an id so proposals can cite it.
 
 - **C12 evaluation-is-fixed**: Paths in `research.protected_paths` (evaluation data, test sets, metric code, baselines) change only with the user's approval, recorded as a decision. Reported results come from logged runs, failed and worse runs included, compared on the same seeds, data and evaluation code.
   Rationale: a result is only as trustworthy as the evaluation behind it, whoever ran the experiment.
-- **C13 second-opinion-is-opt-in**: Code leaves this machine for another model's review only when the user enabled `second_opinion` and chose its command. The packet is secret-scanned first, and a hit stops it. A second opinion is evidence, not authority: disagreements go to the user.
+- **C13 second-opinion-is-opt-in**: Code or questions leave this machine for other models only when the user enabled `second_opinion` or `council` and chose the commands. The packet is secret-scanned first, and a hit stops it. A second opinion or a council's conclusion is evidence, not authority: disagreements go to the user, and agreement among models is not verification.
 
 ## Upkeep
 
